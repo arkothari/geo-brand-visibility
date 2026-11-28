@@ -1115,6 +1115,7 @@
   let _currentBrand = '';
   let _lastResult   = null;
   let _lastRequest  = {};
+  let _runId        = 0;   // bumps on every evaluation so late follow-on responses can be discarded
 
   // ── Helpers ────────────────────────────────────────────────────────────────
   function escHtml(s) {
@@ -1276,6 +1277,28 @@
     })
   );
 
+  // Simulator, watchlist and opportunity map all describe ONE evaluation. Clear them when a new
+  // one starts, otherwise the previous run's results reappear under the new scores.
+  function resetFollowOns(keepInputs) {
+    ['simulationSection', 'watchlistSection', 'opportunitySection'].forEach(id =>
+      document.getElementById(id).classList.add('hidden'));
+    ['simResults', 'watchlistResults', 'oppResults', 'simError', 'watchlistError', 'oppError'].forEach(id =>
+      document.getElementById(id).classList.add('hidden'));
+    ['watchlistTable', 'oppGrid', 'oppSummary', 'simQuotes'].forEach(id =>
+      document.getElementById(id).innerHTML = '');
+    [['simBtn', 'simBtnText', 'simBtnSpinner', 'Run simulation'],
+     ['watchlistBtn', 'watchlistBtnText', 'watchlistBtnSpinner', 'Run watchlist'],
+     ['oppBtn', 'oppBtnText', 'oppBtnSpinner', 'Map opportunities']].forEach(([btn, text, spin, label]) => {
+      document.getElementById(btn).disabled = false;
+      document.getElementById(text).textContent = label;
+      document.getElementById(spin).classList.add('hidden');
+    });
+    if (!keepInputs) {
+      document.getElementById('changeDesc').value = '';
+      document.getElementById('competitorInput').value = '';
+    }
+  }
+
   async function runEvaluation(details) {
     const query      = document.getElementById('query').value.trim();
     const brand      = document.getElementById('brand').value.trim();
@@ -1283,6 +1306,12 @@
     const locale     = document.getElementById('locale').value;
     const providers  = [...activeProviders];
     _currentBrand    = brand;
+
+    ++_runId;
+    const sameTarget = _lastRequest.query === query && _lastRequest.brand === brand;
+    _lastResult  = null;
+    _lastRequest = {};
+    resetFollowOns(sameTarget);
 
     // Loading state
     const modelNames = allProviders.filter(p => providers.includes(p.name)).map(p => p.label.split(' ')[0]);
@@ -1708,6 +1737,7 @@
       return;
     }
     document.getElementById('simError').classList.add('hidden');
+    const runId = _runId;
 
     const simBtn = document.getElementById('simBtn');
     simBtn.disabled = true;
@@ -1733,15 +1763,19 @@
         throw new Error(err.detail || 'Simulation failed');
       }
       const simData = await res.json();
+      if (runId !== _runId) return;
       renderSimulation(simData, _lastResult);
     } catch (err) {
+      if (runId !== _runId) return;
       const errEl = document.getElementById('simError');
       errEl.textContent = `Simulation failed: ${err.message}`;
       errEl.classList.remove('hidden');
     } finally {
-      simBtn.disabled = false;
-      document.getElementById('simBtnText').textContent = 'Run simulation';
-      document.getElementById('simBtnSpinner').classList.add('hidden');
+      if (runId === _runId) {
+        simBtn.disabled = false;
+        document.getElementById('simBtnText').textContent = 'Run simulation';
+        document.getElementById('simBtnSpinner').classList.add('hidden');
+      }
     }
   });
 
@@ -1808,6 +1842,7 @@
       return;
     }
     errEl.classList.add('hidden');
+    const runId = _runId;
 
     const btn = document.getElementById('watchlistBtn');
     btn.disabled = true;
@@ -1832,14 +1867,19 @@
         const err = await res.json().catch(() => ({ detail: res.statusText }));
         throw new Error(err.detail || 'Watchlist failed');
       }
-      renderWatchlist(await res.json());
+      const wlData = await res.json();
+      if (runId !== _runId) return;
+      renderWatchlist(wlData);
     } catch (err) {
+      if (runId !== _runId) return;
       errEl.textContent = `Watchlist failed: ${err.message}`;
       errEl.classList.remove('hidden');
     } finally {
-      btn.disabled = false;
-      document.getElementById('watchlistBtnText').textContent = 'Run watchlist';
-      document.getElementById('watchlistBtnSpinner').classList.add('hidden');
+      if (runId === _runId) {
+        btn.disabled = false;
+        document.getElementById('watchlistBtnText').textContent = 'Run watchlist';
+        document.getElementById('watchlistBtnSpinner').classList.add('hidden');
+      }
     }
   });
 
@@ -1902,6 +1942,7 @@
   document.getElementById('oppBtn').addEventListener('click', async () => {
     if (!_lastResult || !_lastRequest.query) return;
     document.getElementById('oppError').classList.add('hidden');
+    const runId = _runId;
 
     const btn = document.getElementById('oppBtn');
     btn.disabled = true;
@@ -1923,15 +1964,20 @@
         const err = await res.json().catch(() => ({ detail: res.statusText }));
         throw new Error(err.detail || 'Opportunity mapping failed');
       }
-      renderOpportunityMap(await res.json());
+      const oppData = await res.json();
+      if (runId !== _runId) return;
+      renderOpportunityMap(oppData);
     } catch (err) {
+      if (runId !== _runId) return;
       const errEl = document.getElementById('oppError');
       errEl.textContent = `Opportunity mapping failed: ${err.message}`;
       errEl.classList.remove('hidden');
     } finally {
-      btn.disabled = false;
-      document.getElementById('oppBtnText').textContent = 'Map opportunities';
-      document.getElementById('oppBtnSpinner').classList.add('hidden');
+      if (runId === _runId) {
+        btn.disabled = false;
+        document.getElementById('oppBtnText').textContent = 'Map opportunities';
+        document.getElementById('oppBtnSpinner').classList.add('hidden');
+      }
     }
   });
 
