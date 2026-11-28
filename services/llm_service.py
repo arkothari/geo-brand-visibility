@@ -1,4 +1,5 @@
 import re
+import sys
 import json
 from typing import List, Dict, Optional
 import anthropic
@@ -313,18 +314,23 @@ Return ONLY a valid JSON array of exactly 5 objects:
 ]"""
         response = await self.client.messages.create(
             model=self.smart_model,
-            max_tokens=1200,
+            max_tokens=2000,
+            thinking={"type": "disabled"},  # thinking tokens would eat the budget before any JSON is written
             messages=[{"role": "user", "content": prompt}]
         )
+        required = ("category", "action", "rationale", "effort", "priority")
         try:
-            text = response.content[0].text.strip()
+            text = next(b.text for b in response.content if b.type == "text").strip()
             m = re.search(r'\[.*\]', text, re.DOTALL)
             if m:
                 recs = json.loads(m.group())
-                if isinstance(recs, list) and recs:
-                    return recs
-        except Exception:
-            pass
+                if isinstance(recs, list):
+                    valid = [r for r in recs if isinstance(r, dict) and all(r.get(k) for k in required)]
+                    if valid:
+                        return valid
+            print(f"generate_recommendations: unusable output, using fallback (stop_reason={response.stop_reason})", file=sys.stderr)
+        except Exception as e:
+            print(f"generate_recommendations: {type(e).__name__}: {e}, using fallback (stop_reason={response.stop_reason})", file=sys.stderr)
 
         brand = eval_data["brand"]
         query = eval_data["query"]
