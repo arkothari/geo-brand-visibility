@@ -106,6 +106,7 @@ class WatchlistEntry(BaseModel):
     avg_position: Optional[float]
     framing: str
     attributes: List[str]
+    aliases: List[str] = Field(default_factory=list)   # other names this brand was also matched under
 
 
 class WatchlistResponse(BaseModel):
@@ -144,6 +145,7 @@ class EvaluationResponse(BaseModel):
     brand: str
     locale: str
     details: List[DetailAnswer] = Field(default_factory=list)
+    brand_aliases: List[str] = Field(default_factory=list)   # other names mentions of the brand were counted under
     mention_rate: float
     avg_position: Optional[float]
     visibility_score: float

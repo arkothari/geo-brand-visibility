@@ -28,14 +28,18 @@ class BrandEvaluator:
             ))
             return provider, responses
 
-        raw_results = await asyncio.gather(*[query_provider(p) for p in providers])
+        raw_results, alias_map = await asyncio.gather(
+            asyncio.gather(*[query_provider(p) for p in providers]),
+            self.llm.resolve_aliases([brand]),
+        )
+        brand_aliases = alias_map.get(brand.lower(), [])
 
         # Step 2: Per-provider metrics
         provider_data: List[Dict] = []
         all_responses: List[str] = []
 
         for provider, responses in raw_results:
-            mentions = [self.llm.extract_mentions(r, brand) for r in responses]
+            mentions = [self.llm.extract_mentions(r, brand, brand_aliases) for r in responses]
             hits = [m for m in mentions if m["mentioned"]]
             mention_rate = len(hits) / num_samples
             positions = [m["position"] for m in hits if m["position"] is not None]
@@ -53,7 +57,7 @@ class BrandEvaluator:
             all_responses.extend(responses)
 
         # Step 3: Aggregate metrics across all providers
-        all_mentions = [self.llm.extract_mentions(r, brand) for r in all_responses]
+        all_mentions = [self.llm.extract_mentions(r, brand, brand_aliases) for r in all_responses]
         total_hits = sum(1 for m in all_mentions if m["mentioned"])
         overall_mention_rate = total_hits / len(all_mentions) if all_mentions else 0.0
         all_positions = [m["position"] for m in all_mentions if m["mentioned"] and m["position"]]
@@ -63,14 +67,16 @@ class BrandEvaluator:
         # Step 4: Competitor extraction + sentiment + positioning (concurrent)
         competitor_names, sentiment, positioning = await asyncio.gather(
             self.llm.extract_competitors(all_responses, brand),
-            self.llm.analyze_sentiment(all_responses, brand),
-            self.llm.analyze_brand_positioning(all_responses, brand, query),
+            self.llm.analyze_sentiment(all_responses, brand, brand_aliases),
+            self.llm.analyze_brand_positioning(all_responses, brand, query, brand_aliases),
         )
 
-        # Step 5: Score each competitor across all responses
+        # Step 5: Score each competitor across all responses (aliases merge "Amex" with "American Express")
+        comp_alias_map = await self.llm.resolve_aliases(competitor_names)
+        rivals = self._distinct_rivals(competitor_names, comp_alias_map, brand, brand_aliases, 12)
         competitor_data: List[Dict] = []
-        for name in competitor_names[:12]:
-            comp_mentions = [self.llm.extract_mentions(r, name) for r in all_responses]
+        for name in rivals:
+            comp_mentions = [self.llm.extract_mentions(r, name, comp_alias_map.get(name.lower())) for r in all_responses]
             comp_hits = [m for m in comp_mentions if m["mentioned"]]
             if not comp_hits:
                 continue
@@ -134,6 +140,7 @@ class BrandEvaluator:
             "query": query,
             "brand": brand,
             "locale": locale,
+            "brand_aliases": brand_aliases,
             "details": details or [],
             "mention_rate": round(overall_mention_rate, 3),
             "avg_position": round(overall_avg_pos, 1) if overall_avg_pos is not None else None,
@@ -171,14 +178,18 @@ class BrandEvaluator:
             ))
             return provider, responses
 
-        raw_results = await asyncio.gather(*[query_provider(p) for p in providers])
+        raw_results, alias_map = await asyncio.gather(
+            asyncio.gather(*[query_provider(p) for p in providers]),
+            self.llm.resolve_aliases([brand]),
+        )
+        brand_aliases = alias_map.get(brand.lower(), [])
 
         # Step 2: Per-provider metrics
         provider_data: List[Dict] = []
         all_responses: List[str] = []
 
         for provider, responses in raw_results:
-            mentions = [self.llm.extract_mentions(r, brand) for r in responses]
+            mentions = [self.llm.extract_mentions(r, brand, brand_aliases) for r in responses]
             hits = [m for m in mentions if m["mentioned"]]
             mention_rate = len(hits) / num_samples
             positions = [m["position"] for m in hits if m["position"] is not None]
@@ -196,7 +207,7 @@ class BrandEvaluator:
             all_responses.extend(responses)
 
         # Step 3: Aggregate metrics across all providers
-        all_mentions = [self.llm.extract_mentions(r, brand) for r in all_responses]
+        all_mentions = [self.llm.extract_mentions(r, brand, brand_aliases) for r in all_responses]
         total_hits = sum(1 for m in all_mentions if m["mentioned"])
         overall_mention_rate = total_hits / len(all_mentions) if all_mentions else 0.0
         all_positions = [m["position"] for m in all_mentions if m["mentioned"] and m["position"]]
@@ -204,7 +215,7 @@ class BrandEvaluator:
         overall_visibility = self._score(overall_mention_rate, overall_avg_pos)
 
         # Step 4: Positioning analysis only (skip competitors + sentiment — faster run)
-        positioning = await self.llm.analyze_brand_positioning(all_responses, brand, query)
+        positioning = await self.llm.analyze_brand_positioning(all_responses, brand, query, brand_aliases)
 
         # Step 5: Build provider result list
         provider_results = []
@@ -239,8 +250,13 @@ class BrandEvaluator:
         details: Optional[List[Dict]] = None,
         known_competitors: Optional[List[str]] = None,
     ) -> Dict:
-        # Step 1: Generate 6 angle queries
-        dimensions = await self.llm.generate_opportunity_dimensions(query, brand)
+        # Step 1: Generate 6 angle queries, and look up what names the brand and its known rivals go by
+        dimensions, alias_map = await asyncio.gather(
+            self.llm.generate_opportunity_dimensions(query, brand),
+            self.llm.resolve_aliases([brand, *(known_competitors or [])]),
+        )
+        brand_aliases = alias_map.get(brand.lower(), [])
+        brand_alias_set = {a.lower() for a in brand_aliases}
         if not dimensions:
             raise ValueError("Could not generate opportunity dimensions — try again.")
 
@@ -253,7 +269,7 @@ class BrandEvaluator:
                 self.llm.query_about_category(localized),
             ))
             def score_for(name: str):
-                mentions = [self.llm.extract_mentions(r, name) for r in responses]
+                mentions = [self.llm.extract_mentions(r, name, alias_map.get(name.lower())) for r in responses]
                 hits = [m for m in mentions if m["mentioned"]]
                 rate = len(hits) / len(responses)
                 positions = [m["position"] for m in hits if m["position"] is not None]
@@ -273,7 +289,7 @@ class BrandEvaluator:
             candidates: List[str] = []
             for name in names:
                 low = name.lower()
-                if low in brand_key or brand_key in low:
+                if low in brand_key or brand_key in low or low in brand_alias_set:
                     continue
                 if any(re.search(rf"\b{re.escape(c.lower())}\b", low) for c in candidates):
                     continue
@@ -326,17 +342,23 @@ class BrandEvaluator:
                 *[provider.query(localized_query) for _ in range(num_samples)]
             ))
 
-        provider_responses = await asyncio.gather(*[query_provider(p) for p in providers])
+        clean_competitors = [c.strip() for c in competitors if c.strip()]
+        # Names are matched as typed AND under their other names, so "AmEx" finds "American Express".
+        provider_responses, alias_map = await asyncio.gather(
+            asyncio.gather(*[query_provider(p) for p in providers]),
+            self.llm.resolve_aliases([brand, *clean_competitors]),
+        )
         all_responses = [r for responses in provider_responses for r in responses]
 
         # Score every brand concurrently — mentions are sync, positioning is async
         async def score_brand(name: str, is_brand: bool) -> Dict:
-            mentions = [self.llm.extract_mentions(r, name) for r in all_responses]
+            aliases = alias_map.get(name.lower(), [])
+            mentions = [self.llm.extract_mentions(r, name, aliases) for r in all_responses]
             hits = [m for m in mentions if m["mentioned"]]
             mention_rate = len(hits) / len(all_responses) if all_responses else 0.0
             positions = [m["position"] for m in hits if m["position"] is not None]
             avg_pos = sum(positions) / len(positions) if positions else None
-            positioning = await self.llm.analyze_brand_positioning(all_responses, name, query)
+            positioning = await self.llm.analyze_brand_positioning(all_responses, name, query, aliases)
             return {
                 "name": name,
                 "is_brand": is_brand,
@@ -345,9 +367,9 @@ class BrandEvaluator:
                 "avg_position": round(avg_pos, 1) if avg_pos is not None else None,
                 "framing": positioning.get("framing", "not_mentioned"),
                 "attributes": positioning.get("attributes", []),
+                "aliases": aliases,
             }
 
-        clean_competitors = [c.strip() for c in competitors if c.strip()]
         entries = list(await asyncio.gather(
             score_brand(brand, True),
             *[score_brand(c, False) for c in clean_competitors],
@@ -355,6 +377,26 @@ class BrandEvaluator:
         entries.sort(key=lambda x: x["visibility_score"], reverse=True)
 
         return {"query": query, "brand": brand, "entries": entries}
+
+    @staticmethod
+    def _same_company(name_a: str, aliases_a: List[str], name_b: str, aliases_b: List[str]) -> bool:
+        return bool({name_a.lower(), *(a.lower() for a in aliases_a)} & {name_b.lower(), *(a.lower() for a in aliases_b)})
+
+    def _distinct_rivals(self, names: List[str], alias_map: Dict[str, List[str]], brand: str,
+                         brand_aliases: List[str], limit: int) -> List[str]:
+        """Drop the brand itself ("JPMorgan Chase" for Chase) and companies already listed under another
+        name ("Amex" after "American Express"), so nobody is counted or ranked twice."""
+        kept: List[str] = []
+        for name in names:
+            aliases = alias_map.get(name.lower(), [])
+            if self._same_company(name, aliases, brand, brand_aliases):
+                continue
+            if any(self._same_company(name, aliases, k, alias_map.get(k.lower(), [])) for k in kept):
+                continue
+            kept.append(name)
+            if len(kept) >= limit:
+                break
+        return kept
 
     @staticmethod
     def _clean_details(details: Optional[List[Dict]]) -> List[Dict]:

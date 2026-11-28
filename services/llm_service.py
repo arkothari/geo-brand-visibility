@@ -10,6 +10,7 @@ class LLMService:
         self.client = anthropic.AsyncAnthropic(api_key=api_key)
         self.fast_model = "claude-haiku-4-5-20251001"
         self.smart_model = "claude-sonnet-5"
+        self._alias_cache: Dict[str, List[str]] = {}
 
     async def query_about_category(self, question: str) -> str:
         """Send a category question to Claude and get a ranked response."""
@@ -27,24 +28,54 @@ class LLMService:
         )
         return response.content[0].text
 
-    def extract_mentions(self, text: str, brand: str) -> Dict:
-        """Extract brand mention position and frequency from a response."""
+    @staticmethod
+    def _term_regex(term: str) -> "re.Pattern":
+        """Whole-word, case-insensitive match for a brand name, so "Chase" does not
+        match inside "purchase". Spaces match any run of whitespace."""
+        body = r"\s+".join(re.escape(part) for part in term.split())
+        return re.compile(r"(?<![a-z0-9])" + body + r"(?![a-z0-9])", re.IGNORECASE)
+
+    @staticmethod
+    def _search_terms(brand: str, aliases: Optional[List[str]] = None) -> List[str]:
+        """The brand as typed, its two-word core ("Chase Sapphire Card" -> "chase sapphire"),
+        and any aliases such as "AmEx" / "American Express"."""
+        terms: List[str] = []
+        def add(t: str) -> None:
+            t = " ".join(t.lower().split())
+            if t and t not in terms:
+                terms.append(t)
+        add(brand)
+        words = brand.lower().split()
+        if len(words) > 1:
+            core = " ".join(words[:2])
+            if len(core) > 3:
+                add(core)
+        for alias in aliases or []:
+            add(alias)
+        return terms
+
+    def extract_mentions(self, text: str, brand: str, aliases: Optional[List[str]] = None) -> Dict:
+        """Brand mention, position and frequency in one response, counting aliases too."""
         text_lower = text.lower()
-        brand_lower = brand.lower()
+        terms = self._search_terms(brand, aliases)
+        patterns = {t: self._term_regex(t) for t in terms}
+        matched = [t for t in terms if patterns[t].search(text_lower)]
+        if not matched:
+            return {"mentioned": False, "position": None, "count": 0}
 
-        # Also try the first word(s) of multi-word brands as a core match
-        brand_words = brand_lower.split()
-        brand_core = " ".join(brand_words[:2]) if len(brand_words) > 1 else brand_words[0]
+        # Count each mention once even if several aliases overlap ("American Express" / "Express").
+        spans = sorted(
+            (m.start(), m.end()) for t in matched for m in patterns[t].finditer(text_lower)
+        )
+        count, last_end = 0, -1
+        for a, b in spans:
+            if a >= last_end:
+                count += 1
+                last_end = b
 
-        full_match = brand_lower in text_lower
-        core_match = (brand_core != brand_lower) and (brand_core in text_lower) and len(brand_core) > 3
-        mentioned = full_match or core_match
-        search_term = brand_lower if full_match else brand_core
-
-        position = self._find_position(text_lower, search_term) if mentioned else None
-
-        count = text_lower.count(search_term) if mentioned else 0
-        return {"mentioned": mentioned, "position": position, "count": count}
+        # Best (lowest) position over every name the brand goes by.
+        position = min(self._find_position(text_lower, t) for t in matched)
+        return {"mentioned": True, "position": position, "count": count}
 
     # A list-item marker at the start of a line, tolerating markdown noise in front of it:
     # "1. X", "### 2. **X**", "**3. X**", "   4) X", "- 5. X".
@@ -59,8 +90,9 @@ class LLMService:
            just after the last ranked item.
         3. No numbered list -> paragraph in which the brand first appears.
         """
+        term_re = self._term_regex(term)
         item_re = re.compile(
-            r'^[\s#>*\-]*(\d{1,2})[.)]\s+[^\n]{0,60}?' + re.escape(term), re.MULTILINE
+            r'^[\s#>*\-]*(\d{1,2})[.)]\s+[^\n]{0,60}?' + term_re.pattern, re.MULTILINE | re.IGNORECASE
         )
         m = item_re.search(text_lower)
         if m:
@@ -70,7 +102,8 @@ class LLMService:
         if len(numbers) >= 2:
             return min(self._MAX_POSITION, max(numbers) + 1)
 
-        idx = text_lower.find(term)
+        first = term_re.search(text_lower)
+        idx = first.start() if first else 0
         paragraphs_before = len(re.findall(r'\n\s*\n', text_lower[:idx]))
         return min(self._MAX_POSITION, paragraphs_before + 1)
 
@@ -115,11 +148,60 @@ class LLMService:
             pass
         return []
 
-    async def analyze_sentiment(self, responses: List[str], brand: str) -> Dict:
+    async def resolve_aliases(self, names: List[str]) -> Dict[str, List[str]]:
+        """Other names the same brand goes by ("AmEx" -> "American Express"), keyed by lowercase
+        name. Matching on exact text would miss them. Best effort: on any failure the brands are
+        simply matched by the name as typed."""
+        wanted = [n for n in dict.fromkeys(" ".join(n.split()) for n in names if n and n.strip())
+                  if n.lower() not in self._alias_cache]
+        if wanted:
+            prompt = (
+                "For each brand name below, list other names that people and AI assistants commonly use "
+                "for the SAME brand: abbreviations, short forms, alternate spellings, former names, and the "
+                "full name if the input is a short form.\n\n"
+                "Rules:\n"
+                "- Only names that unambiguously refer to this same company or product.\n"
+                "- Never a single ordinary word, and never just one word cut from the name "
+                "(for example 'booking' for Booking.com, 'express' for American Express, 'direct', 'first').\n"
+                "- At most 5 per brand; leave out the input itself; use [] when there are none.\n\n"
+                f"Brands: {json.dumps(wanted)}\n\n"
+                "Return ONLY a JSON object that maps each brand, exactly as given, to an array of strings."
+            )
+            try:
+                response = await self.client.messages.create(
+                    model=self.fast_model, max_tokens=600,
+                    messages=[{"role": "user", "content": prompt}],
+                )
+                text = next(b.text for b in response.content if b.type == "text")
+                m = re.search(r"\{.*\}", text, re.DOTALL)
+                parsed = json.loads(m.group()) if m else {}
+                for name in wanted:
+                    raw = parsed.get(name, [])
+                    found: List[str] = []
+                    name_words = re.findall(r"[a-z0-9]+", name.lower())
+                    for alias in raw if isinstance(raw, list) else []:
+                        alias = " ".join(str(alias).split())
+                        alias_words = re.findall(r"[a-z0-9]+", alias.lower())
+                        # A bare fragment of the name ("Booking" from "Booking.com") would match ordinary
+                        # sentences, so it is never an alias.
+                        fragment = len(alias_words) == 1 and len(name_words) > 1 and alias_words[0] in name_words
+                        if (3 <= len(alias) <= 60 and not fragment and alias.lower() != name.lower()
+                                and alias.lower() not in (a.lower() for a in found)):
+                            found.append(alias)
+                    self._alias_cache[name.lower()] = found[:5]
+            except Exception as exc:
+                print(f"resolve_aliases: skipped ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return {n.lower(): self._alias_cache.get(n.lower(), []) for n in names if n}
+
+    @staticmethod
+    def _alias_note(aliases: Optional[List[str]]) -> str:
+        return f' (also referred to as: {", ".join(aliases)})' if aliases else ""
+
+    async def analyze_sentiment(self, responses: List[str], brand: str, aliases: Optional[List[str]] = None) -> Dict:
         """Rate the AI's sentiment toward the brand across all responses."""
         combined = self._join_responses(responses)
         prompt = (
-            f'Analyze the overall sentiment toward "{brand}" in these AI responses. '
+            f'Analyze the overall sentiment toward "{brand}"{self._alias_note(aliases)} in these AI responses. '
             f'If "{brand}" is not mentioned, use score 0 and label "neutral".\n\n'
             f'Return ONLY valid JSON: {{"score": 0.7, "label": "positive", "context": "one sentence"}}\n\n'
             f"Responses:\n{combined}"
@@ -140,10 +222,11 @@ class LLMService:
             pass
         return {"score": 0.0, "label": "neutral", "context": "Sentiment could not be determined."}
 
-    async def analyze_brand_positioning(self, responses: List[str], brand: str, query: str) -> Dict:
+    async def analyze_brand_positioning(self, responses: List[str], brand: str, query: str,
+                                        aliases: Optional[List[str]] = None) -> Dict:
         """Analyze how the brand is framed — not just mentioned — across all responses."""
         combined = self._join_responses(responses)
-        prompt = f"""Analyze how "{brand}" is positioned in these AI-generated responses to the query: "{query}"
+        prompt = f"""Analyze how "{brand}"{self._alias_note(aliases)} is positioned in these AI-generated responses to the query: "{query}"
 
 RESPONSES:
 {combined}

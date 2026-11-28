@@ -593,6 +593,7 @@
     .wl-table tr.wl-you td:last-child  { border-radius: 0 var(--radius-sm) var(--radius-sm) 0; padding-right: var(--space-8); }
     .wl-rank { font-size: var(--type-caption-size); font-weight: 700; color: var(--token-text-muted); width: 24px; }
     .wl-brand-cell { padding-right: var(--space-16); }
+    .alias-note { font-size: var(--type-caption-size); color: var(--token-text-muted); line-height: 1.5; }
     .wl-brand-name { font-size: var(--type-label-2-size); font-weight: 600; color: var(--token-text-primary); margin-bottom: var(--space-4); }
     .wl-attr-pills { display: flex; flex-wrap: wrap; gap: 4px; margin-top: var(--space-4); }
     .wl-attr { display: inline-flex; padding: 2px 8px; border-radius: var(--radius-full); border: 1px solid var(--token-border-default); background: var(--token-bg-surface); font-size: 10px; font-weight: 500; color: var(--token-text-muted); }
@@ -843,6 +844,7 @@
 
     <!-- Details used for this evaluation -->
     <div id="detailsUsed" class="details-used hidden"></div>
+    <p id="aliasNote" class="alias-note hidden" style="margin-bottom: var(--space-12);"></p>
 
     <!-- KPI row -->
     <div class="kpi-grid" style="margin-bottom: var(--space-12);">
@@ -1634,6 +1636,11 @@
 
   // ── Render results ─────────────────────────────────────────────────────────
   function renderResults(d) {
+    const an = document.getElementById('aliasNote');
+    const aliases = d.brand_aliases || [];
+    an.textContent = aliases.length ? `Mentions of ${d.brand} were also counted under: ${aliases.join(', ')}` : '';
+    an.classList.toggle('hidden', !aliases.length);
+
     const du = document.getElementById('detailsUsed');
     const used = d.details || [];
     if (used.length) {
@@ -2087,6 +2094,7 @@
           <div class="wl-brand-name">
             ${entry.is_brand ? '<span class="you-label">You</span>' : ''}${escHtml(entry.name)}
           </div>
+          ${(entry.aliases || []).length ? `<div class="alias-note">Also counted as ${(entry.aliases || []).map(escHtml).join(', ')}</div>` : ''}
           ${attrPills ? `<div class="wl-attr-pills">${attrPills}</div>` : ''}
         </td>
         <td style="padding-right:var(--space-16);">
