@@ -41,25 +41,38 @@ class LLMService:
         mentioned = full_match or core_match
         search_term = brand_lower if full_match else brand_core
 
-        position = None
-        if mentioned:
-            # Try explicit numbered-list position first
-            numbered = re.compile(
-                r'(?:^|\n)\s*(\d+)[.\)]\s+(?:[^\n]{0,60})?' + re.escape(search_term),
-                re.IGNORECASE | re.MULTILINE,
-            )
-            m = numbered.search(text_lower)
-            if m:
-                position = int(m.group(1))
-            else:
-                # Fall back to order of first occurrence
-                idx = text_lower.find(search_term)
-                before = text[:idx]
-                markers = re.findall(r'\n\n|\d+[.\)]|\*\*|-\s', before)
-                position = max(1, len(markers))
+        position = self._find_position(text_lower, search_term) if mentioned else None
 
         count = text_lower.count(search_term) if mentioned else 0
         return {"mentioned": mentioned, "position": position, "count": count}
+
+    # A list-item marker at the start of a line, tolerating markdown noise in front of it:
+    # "1. X", "### 2. **X**", "**3. X**", "   4) X", "- 5. X".
+    _ITEM_MARKER = re.compile(r'^[\s#>*\-]*(\d{1,2})[.)]\s', re.MULTILINE)
+    _MAX_POSITION = 10  # beyond rank 10 the score gives no position credit anyway
+
+    def _find_position(self, text_lower: str, term: str) -> int:
+        """Rank of the brand in the response, 1 = recommended first.
+
+        1. Brand sits inside a numbered list item -> that item's number.
+        2. Response has a numbered list but the brand is only mentioned outside it ->
+           just after the last ranked item.
+        3. No numbered list -> paragraph in which the brand first appears.
+        """
+        item_re = re.compile(
+            r'^[\s#>*\-]*(\d{1,2})[.)]\s+[^\n]{0,60}?' + re.escape(term), re.MULTILINE
+        )
+        m = item_re.search(text_lower)
+        if m:
+            return int(m.group(1))
+
+        numbers = [int(n) for n in self._ITEM_MARKER.findall(text_lower)]
+        if len(numbers) >= 2:
+            return min(self._MAX_POSITION, max(numbers) + 1)
+
+        idx = text_lower.find(term)
+        paragraphs_before = len(re.findall(r'\n\s*\n', text_lower[:idx]))
+        return min(self._MAX_POSITION, paragraphs_before + 1)
 
     async def extract_competitors(self, responses: List[str], brand: str) -> List[str]:
         """Ask Claude to identify competitor brands mentioned across the responses."""
