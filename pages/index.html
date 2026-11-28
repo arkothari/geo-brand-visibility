@@ -814,6 +814,9 @@
     </div>
   </section>
 
+  <!-- The user's clarifying answers, visible from the moment they start the evaluation -->
+  <div id="pendingDetails" class="details-used hidden" aria-label="Your answers"></div>
+
   <!-- Loading state -->
   <div
     id="loading"
@@ -1251,6 +1254,14 @@
     });
   }
 
+  function renderDetailChips(el, label, details) {
+    if (!details || !details.length) { el.innerHTML = ''; el.classList.add('hidden'); return; }
+    el.innerHTML = `<span>${escHtml(label)}</span>` + details.map(x =>
+      `<span class="details-chip">${escHtml(x.question)} <strong>${escHtml(x.answer)}</strong></span>`
+    ).join('');
+    el.classList.remove('hidden');
+  }
+
   // ── Errors: plain language, never raw server text ──────────────────────────
   const NETWORK_MESSAGE = "Couldn't reach the server. Check your connection and try again.";
   const GENERIC_MESSAGE = 'Something went wrong. Please try again.';
@@ -1345,6 +1356,7 @@
     const locale = document.getElementById('locale').value;
 
     document.getElementById('errorAlert').classList.add('hidden');
+    document.getElementById('pendingDetails').classList.add('hidden');
     if (query.length < 5) {
       showFormError('Check your inputs', 'Enter a question of at least 5 characters.', false);
       document.getElementById('query').focus();
@@ -1436,6 +1448,7 @@
     document.getElementById('loadingText').textContent =
       `Asking ${modelNames.join(', ')} (${numSamples} answers each)…`;
 
+    renderDetailChips(document.getElementById('pendingDetails'), 'Evaluating for:', details);
     document.getElementById('loading').classList.remove('hidden');
     document.getElementById('results').classList.add('hidden');
     document.getElementById('errorAlert').classList.add('hidden');
@@ -1450,6 +1463,7 @@
       if (!res.ok) throw new Error(await apiError(res));
       const data = await res.json();
       renderResults(data);
+      document.getElementById('pendingDetails').classList.add('hidden');   // the results now show them
       // Store baseline so the impact simulator can reference it
       _lastResult  = data;
       _lastRequest = { query, brand, providers: [...activeProviders], locale, numSamples, details };
@@ -1457,6 +1471,8 @@
       document.getElementById('watchlistSection').classList.remove('hidden');
       document.getElementById('opportunitySection').classList.remove('hidden');
     } catch (err) {
+      // Leave the answers on screen so the user can see what was submitted.
+      renderDetailChips(document.getElementById('pendingDetails'), 'Your answers:', details);
       showFormError("The evaluation couldn't complete", userMessage(err));
     } finally {
       document.getElementById('loading').classList.add('hidden');
@@ -1684,17 +1700,7 @@
     an.textContent = aliases.length ? `Mentions of ${d.brand} were also counted under: ${aliases.join(', ')}` : '';
     an.classList.toggle('hidden', !aliases.length);
 
-    const du = document.getElementById('detailsUsed');
-    const used = d.details || [];
-    if (used.length) {
-      du.innerHTML = '<span>Evaluated for:</span>' + used.map(x =>
-        `<span class="details-chip">${escHtml(x.question)} <strong>${escHtml(x.answer)}</strong></span>`
-      ).join('');
-      du.classList.remove('hidden');
-    } else {
-      du.innerHTML = '';
-      du.classList.add('hidden');
-    }
+    renderDetailChips(document.getElementById('detailsUsed'), 'Evaluated for:', d.details);
 
     const el = document.getElementById('results');
     el.classList.remove('hidden');
