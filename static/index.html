@@ -246,6 +246,36 @@
     .provider-toggle:not([aria-disabled="true"]):hover { background: var(--token-bg-surface-hover); }
     .provider-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
 
+    /* ── Button — secondary ── */
+    .btn-secondary {
+      display: inline-flex; align-items: center; justify-content: center;
+      height: 44px; padding: 0 var(--space-24);
+      background: transparent;
+      border: 1px solid var(--token-border-strong); border-radius: var(--radius-md);
+      color: var(--token-text-secondary);
+      font-size: var(--type-label-1-size);
+      font-weight: var(--type-label-1-weight);
+      font-family: var(--font-family);
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+    .btn-secondary:hover:not(:disabled) { background: var(--token-bg-surface-hover); }
+    .btn-secondary:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    /* ── Clarifying details ── */
+    .clarify-actions { display: flex; gap: var(--space-12); flex-wrap: wrap; }
+    .clarify-actions .btn-primary { width: auto; flex: 1 1 240px; }
+    .details-used {
+      display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-8);
+      margin-bottom: var(--space-12);
+      font-size: var(--type-caption-size); color: var(--token-text-secondary);
+    }
+    .details-chip {
+      padding: var(--space-4) var(--space-12);
+      border-radius: var(--radius-full);
+      background: #eef2ff; color: #4338ca; border: 1px solid #c7d2fe;
+    }
+
     /* ── Example pill ── */
     .example-pill {
       display: inline-flex;
@@ -707,6 +737,26 @@
     </form>
   </section>
 
+  <!-- Clarifying details (shown after "Run evaluation" when the AI would likely ask follow-ups) -->
+  <section id="clarifyPanel" class="surface hidden" style="padding: var(--space-32); display:flex; flex-direction:column; gap: var(--space-20);" aria-label="Add details">
+    <div>
+      <h2 class="section-label" style="margin-bottom: var(--space-4);">Add a few details</h2>
+      <p style="font-size: var(--type-caption-size); color: var(--token-text-secondary);">
+        AI assistants usually ask these before answering. Every field is optional. Your answers are sent to every model so the results stay comparable.
+      </p>
+    </div>
+    <div id="clarifyFields" style="display:flex; flex-direction:column; gap: var(--space-16);"></div>
+    <div class="field-group">
+      <label class="field-label" for="clarifyExtra">Anything else to add?</label>
+      <input id="clarifyExtra" type="text" class="field-input" maxlength="300" autocomplete="off"
+             placeholder="e.g. prefers to apply online" />
+    </div>
+    <div class="clarify-actions">
+      <button type="button" id="clarifyRunBtn" class="btn-primary">Run evaluation with these details</button>
+      <button type="button" id="clarifySkipBtn" class="btn-secondary">Skip and run without details</button>
+    </div>
+  </section>
+
   <!-- Loading state -->
   <div
     id="loading"
@@ -733,6 +783,9 @@
 
   <!-- Results -->
   <div id="results" class="hidden fade-up" aria-live="polite">
+
+    <!-- Details used for this evaluation -->
+    <div id="detailsUsed" class="details-used hidden"></div>
 
     <!-- KPI row -->
     <div class="kpi-grid" style="margin-bottom: var(--space-12);">
@@ -1122,9 +1175,108 @@
     });
   }
 
-  // ── Form submit ────────────────────────────────────────────────────────────
+  // ── Form submit: ask for clarifying details first, then evaluate ───────────
+  function setSubmitBusy(busy, label) {
+    const btn = document.getElementById('submitBtn');
+    btn.disabled = busy;
+    document.getElementById('btnText').textContent = label || 'Run evaluation';
+    document.getElementById('btnSpinner').classList.toggle('hidden', !busy);
+  }
+
+  function hideClarifyPanel() {
+    document.getElementById('clarifyPanel').classList.add('hidden');
+    document.getElementById('clarifyFields').innerHTML = '';
+    document.getElementById('clarifyExtra').value = '';
+    setSubmitBusy(false);
+  }
+
+  function showClarifyPanel(questions) {
+    const fields = document.getElementById('clarifyFields');
+    fields.innerHTML = '';
+    questions.forEach((q, i) => {
+      const group = document.createElement('div');
+      group.className = 'field-group';
+      const label = document.createElement('label');
+      label.className = 'field-label';
+      label.htmlFor = `clarify-q-${i}`;
+      label.textContent = q.question;
+      const input = document.createElement('input');
+      input.id = `clarify-q-${i}`;
+      input.type = 'text';
+      input.className = 'field-input clarify-input';
+      input.maxLength = 300;
+      input.autocomplete = 'off';
+      input.placeholder = q.placeholder || '';
+      input.dataset.question = q.question;
+      group.append(label, input);
+      fields.appendChild(group);
+    });
+    document.getElementById('clarifyPanel').classList.remove('hidden');
+    setSubmitBusy(true, 'Add details below to continue');
+    document.getElementById('btnSpinner').classList.add('hidden');
+    const first = fields.querySelector('input');
+    if (first) first.focus();
+    document.getElementById('clarifyPanel').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function collectDetails() {
+    const details = [];
+    document.querySelectorAll('#clarifyFields .clarify-input').forEach(input => {
+      const answer = input.value.trim();
+      if (answer) details.push({ question: input.dataset.question, answer });
+    });
+    const extra = document.getElementById('clarifyExtra').value.trim();
+    if (extra) details.push({ question: 'Other details', answer: extra });
+    return details;
+  }
+
   document.getElementById('evalForm').addEventListener('submit', async e => {
     e.preventDefault();
+    const query  = document.getElementById('query').value.trim();
+    const locale = document.getElementById('locale').value;
+
+    document.getElementById('errorAlert').classList.add('hidden');
+    document.getElementById('results').classList.add('hidden');
+    document.getElementById('loadingText').textContent = 'Working out what an AI assistant would ask…';
+    document.getElementById('loading').classList.remove('hidden');
+    setSubmitBusy(true, 'Preparing questions…');
+
+    // Clarifying questions are optional: any failure falls through to a plain evaluation.
+    let questions = [];
+    try {
+      const res = await fetch('/api/clarify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query, locale }),
+      });
+      if (res.ok) questions = (await res.json()).questions || [];
+    } catch { /* continue without questions */ }
+
+    if (questions.length === 0) {
+      await runEvaluation([]);
+      return;
+    }
+    document.getElementById('loading').classList.add('hidden');
+    showClarifyPanel(questions);
+  });
+
+  document.getElementById('clarifyRunBtn').addEventListener('click', () => {
+    const details = collectDetails();
+    hideClarifyPanel();
+    runEvaluation(details);
+  });
+  document.getElementById('clarifySkipBtn').addEventListener('click', () => {
+    hideClarifyPanel();
+    runEvaluation([]);
+  });
+  // Questions were generated for a specific query + market, so changing either invalidates them.
+  ['query', 'locale'].forEach(id =>
+    document.getElementById(id).addEventListener('input', () => {
+      if (!document.getElementById('clarifyPanel').classList.contains('hidden')) hideClarifyPanel();
+    })
+  );
+
+  async function runEvaluation(details) {
     const query      = document.getElementById('query').value.trim();
     const brand      = document.getElementById('brand').value.trim();
     const numSamples = parseInt(document.getElementById('numSamples').value);
@@ -1140,17 +1292,13 @@
     document.getElementById('loading').classList.remove('hidden');
     document.getElementById('results').classList.add('hidden');
     document.getElementById('errorAlert').classList.add('hidden');
-
-    const btn = document.getElementById('submitBtn');
-    btn.disabled = true;
-    document.getElementById('btnText').textContent = 'Running evaluation…';
-    document.getElementById('btnSpinner').classList.remove('hidden');
+    setSubmitBusy(true, 'Running evaluation…');
 
     try {
       const res = await fetch('/api/evaluate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query, brand, num_samples: numSamples, providers, locale }),
+        body: JSON.stringify({ query, brand, num_samples: numSamples, providers, locale, details }),
       });
       if (!res.ok) {
         const err = await res.json().catch(() => ({ detail: res.statusText }));
@@ -1161,7 +1309,7 @@
       renderResults(data);
       // Store baseline so the impact simulator can reference it
       _lastResult  = data;
-      _lastRequest = { query, brand, providers: [...activeProviders], locale, numSamples };
+      _lastRequest = { query, brand, providers: [...activeProviders], locale, numSamples, details };
       document.getElementById('simulationSection').classList.remove('hidden');
       document.getElementById('watchlistSection').classList.remove('hidden');
       document.getElementById('opportunitySection').classList.remove('hidden');
@@ -1170,14 +1318,24 @@
       document.getElementById('errorAlert').classList.remove('hidden');
     } finally {
       document.getElementById('loading').classList.add('hidden');
-      btn.disabled = false;
-      document.getElementById('btnText').textContent = 'Run evaluation';
-      document.getElementById('btnSpinner').classList.add('hidden');
+      setSubmitBusy(false);
     }
-  });
+  }
 
   // ── Render results ─────────────────────────────────────────────────────────
   function renderResults(d) {
+    const du = document.getElementById('detailsUsed');
+    const used = d.details || [];
+    if (used.length) {
+      du.innerHTML = '<span>Evaluated for:</span>' + used.map(x =>
+        `<span class="details-chip">${escHtml(x.question)} <strong>${escHtml(x.answer)}</strong></span>`
+      ).join('');
+      du.classList.remove('hidden');
+    } else {
+      du.innerHTML = '';
+      du.classList.add('hidden');
+    }
+
     const el = document.getElementById('results');
     el.classList.remove('hidden');
     el.classList.add('fade-up');
@@ -1567,6 +1725,7 @@
           num_samples:        _lastRequest.numSamples,
           providers:          _lastRequest.providers,
           locale:             _lastRequest.locale,
+          details:            _lastRequest.details || [],
         }),
       });
       if (!res.ok) {
@@ -1666,6 +1825,7 @@
           num_samples: _lastRequest.numSamples,
           providers:   _lastRequest.providers,
           locale:      _lastRequest.locale,
+          details:     _lastRequest.details || [],
         }),
       });
       if (!res.ok) {
@@ -1756,6 +1916,7 @@
           query:  _lastRequest.query,
           brand:  _lastRequest.brand,
           locale: _lastRequest.locale,
+          details: _lastRequest.details || [],
         }),
       });
       if (!res.ok) {

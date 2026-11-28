@@ -2,6 +2,25 @@ from pydantic import BaseModel, Field
 from typing import Optional, List
 
 
+class DetailAnswer(BaseModel):
+    question: str = Field(..., min_length=1, max_length=200)
+    answer: str = Field(..., min_length=1, max_length=300)
+
+
+class ClarifyRequest(BaseModel):
+    query: str = Field(..., min_length=5)
+    locale: str = Field(default="Global (no region)")
+
+
+class ClarifyingQuestion(BaseModel):
+    question: str
+    placeholder: str = ""
+
+
+class ClarifyResponse(BaseModel):
+    questions: List[ClarifyingQuestion]
+
+
 class EvaluationRequest(BaseModel):
     query: str = Field(..., min_length=5, description="The category question")
     brand: str = Field(..., min_length=1, description="The brand to evaluate")
@@ -11,6 +30,7 @@ class EvaluationRequest(BaseModel):
         description="Provider names to include in the evaluation",
     )
     locale: str = Field(default="Global (no region)", description="Geographic market context")
+    details: List[DetailAnswer] = Field(default_factory=list, max_length=6, description="User-supplied answers to clarifying questions")
 
 
 class BrandPositioning(BaseModel):
@@ -53,6 +73,7 @@ class SimulationRequest(BaseModel):
     num_samples: int = Field(default=3, ge=1, le=5)
     providers: List[str] = Field(default=["claude", "chatgpt", "gemini", "perplexity"])
     locale: str = Field(default="Global (no region)")
+    details: List[DetailAnswer] = Field(default_factory=list, max_length=6, description="User-supplied answers to clarifying questions")
 
 
 class SimulationResult(BaseModel):
@@ -74,6 +95,7 @@ class WatchlistRequest(BaseModel):
     num_samples: int = Field(default=3, ge=1, le=5)
     providers: List[str] = Field(default=["claude", "chatgpt", "gemini", "perplexity"])
     locale: str = Field(default="Global (no region)")
+    details: List[DetailAnswer] = Field(default_factory=list, max_length=6, description="User-supplied answers to clarifying questions")
 
 
 class WatchlistEntry(BaseModel):
@@ -96,6 +118,7 @@ class OpportunityRequest(BaseModel):
     query: str = Field(..., min_length=5)
     brand: str = Field(..., min_length=1)
     locale: str = Field(default="Global (no region)")
+    details: List[DetailAnswer] = Field(default_factory=list, max_length=6, description="User-supplied answers to clarifying questions")
 
 
 class OpportunityDimension(BaseModel):
@@ -117,6 +140,7 @@ class EvaluationResponse(BaseModel):
     query: str
     brand: str
     locale: str
+    details: List[DetailAnswer] = Field(default_factory=list)
     mention_rate: float
     avg_position: Optional[float]
     visibility_score: float

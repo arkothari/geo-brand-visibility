@@ -16,12 +16,9 @@ class BrandEvaluator:
         num_samples: int,
         providers: List[LLMProvider],
         locale: str = "Global (no region)",
+        details: Optional[List[Dict]] = None,
     ) -> Dict:
-        # Apply locale context to the query sent to AI providers
-        if locale and locale != "Global (no region)":
-            localized_query = f"{query} (Answer from the perspective of someone based in {locale}.)"
-        else:
-            localized_query = query
+        localized_query = self._build_query(query, locale, details)
 
         # Step 1: Query every provider concurrently (each runs num_samples queries in parallel)
         async def query_provider(provider: LLMProvider):
@@ -116,6 +113,7 @@ class BrandEvaluator:
             "attributes": positioning.get("attributes", []),
             "context_summary": positioning.get("context_summary", ""),
             "representative_quotes": positioning.get("representative_quotes", []),
+            "details_text": self._details_for_prompt(details),
         })
 
         # Step 8: Build provider result list (store all responses in full)
@@ -135,6 +133,7 @@ class BrandEvaluator:
             "query": query,
             "brand": brand,
             "locale": locale,
+            "details": details or [],
             "mention_rate": round(overall_mention_rate, 3),
             "avg_position": round(overall_avg_pos, 1) if overall_avg_pos is not None else None,
             "visibility_score": round(overall_visibility, 1),
@@ -157,17 +156,12 @@ class BrandEvaluator:
         num_samples: int,
         providers: List[LLMProvider],
         locale: str = "Global (no region)",
+        details: Optional[List[Dict]] = None,
     ) -> Dict:
         # Build the hypothetical query — inject the change context so providers respond
         # as if the change already happened. This is directional, not predictive.
         change_context = f"(For this response, assume that {brand} has {change_description}.)"
-        if locale and locale != "Global (no region)":
-            localized_query = (
-                f"{query} {change_context} "
-                f"(Answer from the perspective of someone based in {locale}.)"
-            )
-        else:
-            localized_query = f"{query} {change_context}"
+        localized_query = self._build_query(query, locale, details, assumption=change_context)
 
         # Step 1: Query every provider concurrently
         async def query_provider(provider: LLMProvider):
@@ -241,6 +235,7 @@ class BrandEvaluator:
         query: str,
         brand: str,
         locale: str = "Global (no region)",
+        details: Optional[List[Dict]] = None,
     ) -> Dict:
         # Step 1: Generate 6 angle queries
         dimensions = await self.llm.generate_opportunity_dimensions(query, brand)
@@ -250,10 +245,7 @@ class BrandEvaluator:
         # Step 2: Score each dimension with 2 Claude samples (runs all 12 queries concurrently)
         async def score_dimension(dim: Dict) -> Dict:
             angle = dim["angle_query"]
-            localized = (
-                f"{angle} (Answer from the perspective of someone based in {locale}.)"
-                if locale and locale != "Global (no region)" else angle
-            )
+            localized = self._build_query(angle, locale, details)
             responses = list(await asyncio.gather(
                 self.llm.query_about_category(localized),
                 self.llm.query_about_category(localized),
@@ -295,11 +287,9 @@ class BrandEvaluator:
         num_samples: int,
         providers: List[LLMProvider],
         locale: str = "Global (no region)",
+        details: Optional[List[Dict]] = None,
     ) -> Dict:
-        if locale and locale != "Global (no region)":
-            localized_query = f"{query} (Answer from the perspective of someone based in {locale}.)"
-        else:
-            localized_query = query
+        localized_query = self._build_query(query, locale, details)
 
         # Query all providers once — all brands share the same responses
         async def query_provider(provider: LLMProvider):
@@ -336,6 +326,46 @@ class BrandEvaluator:
         entries.sort(key=lambda x: x["visibility_score"], reverse=True)
 
         return {"query": query, "brand": brand, "entries": entries}
+
+    @staticmethod
+    def _clean_details(details: Optional[List[Dict]]) -> List[Dict]:
+        cleaned = []
+        for d in details or []:
+            q = " ".join(str(d.get("question", "")).split())
+            a = " ".join(str(d.get("answer", "")).split())
+            if q and a:
+                cleaned.append({"question": q, "answer": a})
+        return cleaned
+
+    @classmethod
+    def _build_query(
+        cls,
+        query: str,
+        locale: str,
+        details: Optional[List[Dict]],
+        assumption: str = "",
+    ) -> str:
+        """The exact prompt sent to every provider: query + optional assumption + region + user details."""
+        parts = [query]
+        if assumption:
+            parts.append(assumption)
+        if locale and locale != "Global (no region)":
+            parts.append(f"(Answer from the perspective of someone based in {locale}.)")
+        text = " ".join(parts)
+        lines = [f"- {d['question']}: {d['answer']}" for d in cls._clean_details(details)]
+        if lines:
+            text += (
+                "\n\nDetails to tailor your answer to (answer directly, "
+                "without asking me follow-up questions):\n" + "\n".join(lines)
+            )
+        return text
+
+    @classmethod
+    def _details_for_prompt(cls, details: Optional[List[Dict]]) -> str:
+        cleaned = cls._clean_details(details)
+        if not cleaned:
+            return ""
+        return "\nSearcher context: " + "; ".join(f"{d['question']} {d['answer']}" for d in cleaned)
 
     def _score(self, mention_rate: float, avg_position: Optional[float]) -> float:
         """Composite visibility score 0–100.

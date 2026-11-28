@@ -211,6 +211,52 @@ Rules: each query must feel natural; no two queries should overlap significantly
             pass
         return []
 
+    async def generate_clarifying_questions(self, query: str, locale: str) -> List[Dict]:
+        """Predict the follow-up questions an AI assistant would ask before answering this query."""
+        region_note = (
+            f'The user\'s market is already known ({locale}), so do not ask about location.'
+            if locale and locale != "Global (no region)"
+            else "Do not ask about location."
+        )
+        prompt = f"""A user is about to ask an AI assistant this question:
+"{query}"
+
+List the 3 to 5 clarifying questions an AI assistant would most likely ask before giving a genuinely personalised recommendation. Pick the details that would change which brands get recommended (for example: who it is for, budget, type or tier, key requirements).
+
+Rules:
+- {region_note}
+- Do not ask which brand the user prefers.
+- Each question must be short and answerable in a few words.
+- Do not repeat details already stated in the question.
+
+Return ONLY a JSON array of objects:
+[
+  {{"question": "the question", "placeholder": "e.g. a short example answer"}}
+]"""
+        response = await self.client.messages.create(
+            model=self.fast_model,
+            max_tokens=500,
+            messages=[{"role": "user", "content": prompt}]
+        )
+        try:
+            text = response.content[0].text.strip()
+            m = re.search(r'\[.*\]', text, re.DOTALL)
+            if m:
+                items = json.loads(m.group())
+                questions = []
+                for item in items if isinstance(items, list) else []:
+                    q = item.get("question") if isinstance(item, dict) else None
+                    if isinstance(q, str) and q.strip():
+                        ph = item.get("placeholder", "")
+                        questions.append({
+                            "question": q.strip()[:200],
+                            "placeholder": ph.strip()[:80] if isinstance(ph, str) else "",
+                        })
+                return questions[:5]
+        except Exception:
+            pass
+        return []
+
     async def generate_recommendations(self, eval_data: Dict) -> List[Dict]:
         """Generate GEO improvement recommendations using Claude Sonnet."""
         above = eval_data.get("competitors_above", [])
@@ -232,7 +278,7 @@ Rules: each query must feel natural; no two queries should overlap significantly
 
 CURRENT STATE
 Brand: {eval_data['brand']}
-Query evaluated: "{eval_data['query']}"
+Query evaluated: "{eval_data['query']}"{eval_data.get('details_text', '')}
 Visibility score: {eval_data['visibility_score']:.1f}/100  |  Mention rate: {eval_data['mention_rate']:.0%}  |  Avg position: {eval_data.get('avg_position') or 'not ranked'}
 AI framing of brand: {framing}
 Attributes AI associates with this brand: {attrs_str}

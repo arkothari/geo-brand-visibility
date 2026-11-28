@@ -11,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 load_dotenv()
 
 from models import (
+    ClarifyRequest, ClarifyResponse,
     EvaluationRequest, EvaluationResponse,
     SimulationRequest, SimulationResult,
     WatchlistRequest, WatchlistResponse,
@@ -78,6 +79,17 @@ async def get_providers():
     ]
 
 
+@app.post("/api/clarify", response_model=ClarifyResponse)
+async def clarify_query(request: ClarifyRequest):
+    if not anthropic_key:
+        raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY not configured.")
+    try:
+        questions = await llm_service.generate_clarifying_questions(request.query, request.locale)
+        return {"questions": questions}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.post("/api/evaluate", response_model=EvaluationResponse)
 async def evaluate_brand(request: EvaluationRequest):
     if not anthropic_key:
@@ -98,6 +110,7 @@ async def evaluate_brand(request: EvaluationRequest):
             num_samples=request.num_samples,
             providers=selected,
             locale=request.locale,
+            details=[d.model_dump() for d in request.details],
         )
         return result
     except Exception as e:
@@ -125,6 +138,7 @@ async def simulate_impact(request: SimulationRequest):
             num_samples=request.num_samples,
             providers=selected,
             locale=request.locale,
+            details=[d.model_dump() for d in request.details],
         )
         return result
     except Exception as e:
@@ -158,6 +172,7 @@ async def competitor_watchlist(request: WatchlistRequest):
             num_samples=request.num_samples,
             providers=selected,
             locale=request.locale,
+            details=[d.model_dump() for d in request.details],
         )
         return result
     except Exception as e:
@@ -173,6 +188,7 @@ async def opportunity_map(request: OpportunityRequest):
             query=request.query,
             brand=request.brand,
             locale=request.locale,
+            details=[d.model_dump() for d in request.details],
         )
         return result
     except ValueError as e:
