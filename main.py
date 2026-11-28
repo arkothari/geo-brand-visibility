@@ -187,7 +187,7 @@ async def opportunity_map(request: OpportunityRequest):
         result = await evaluator.opportunity_map(
             query=request.query,
             brand=request.brand,
-            competitor=(request.competitor or "").strip() or None,
+            known_competitors=[c.strip()[:60] for c in request.known_competitors if c.strip()],
             locale=request.locale,
             details=[d.model_dump() for d in request.details],
         )

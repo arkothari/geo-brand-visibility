@@ -1,4 +1,5 @@
 import asyncio
+import re
 from typing import Optional, Dict, List
 from services.llm_service import LLMService
 from services.providers.base import LLMProvider
@@ -236,11 +237,8 @@ class BrandEvaluator:
         brand: str,
         locale: str = "Global (no region)",
         details: Optional[List[Dict]] = None,
-        competitor: Optional[str] = None,
+        known_competitors: Optional[List[str]] = None,
     ) -> Dict:
-        if competitor and competitor.lower() == brand.lower():
-            competitor = None
-
         # Step 1: Generate 6 angle queries
         dimensions = await self.llm.generate_opportunity_dimensions(query, brand)
         if not dimensions:
@@ -263,8 +261,28 @@ class BrandEvaluator:
                 return self._score(rate, pos), rate, pos
 
             score, mention_rate, avg_pos = score_for(brand)
-            # Same responses, so the competitor comparison costs no extra model calls
-            competitor_score = round(score_for(competitor)[0], 1) if competitor else None
+
+            # Who leads THIS angle? Rivals the models name in these answers plus the main
+            # evaluation's rivals, all scored on the same responses (no extra queries).
+            named_here = await self.llm.extract_competitors(responses, brand)
+            brand_key = brand.lower()
+            # Shortest names first, so "Saga Life Insurance" folds into "Saga" instead of
+            # being counted as a second rival (scoring "Saga" already matches both).
+            names = sorted({n.strip() for n in [*named_here, *(known_competitors or [])] if n.strip()},
+                           key=lambda n: (len(n), n.lower()))
+            candidates: List[str] = []
+            for name in names:
+                low = name.lower()
+                if low in brand_key or brand_key in low:
+                    continue
+                if any(re.search(rf"\b{re.escape(c.lower())}\b", low) for c in candidates):
+                    continue
+                candidates.append(name)
+            best = None  # (name, score, mention_rate)
+            for name in candidates:
+                c_score, c_rate, _ = score_for(name)
+                if c_rate > 0 and (best is None or (c_score, c_rate) > (best[1], best[2])):
+                    best = (name, c_score, c_rate)
 
             if score >= 55:
                 signal = "strength"
@@ -280,14 +298,15 @@ class BrandEvaluator:
                 "mention_rate":   mention_rate,
                 "avg_position":   round(avg_pos, 1) if avg_pos is not None else None,
                 "signal":         signal,
-                "competitor_score": competitor_score,
+                "competitor":     best[0] if best else None,
+                "competitor_score": round(best[1], 1) if best else None,
             }
 
         results = list(await asyncio.gather(*[score_dimension(d) for d in dimensions]))
         signal_order = {"strength": 0, "opportunity": 1, "gap": 2}
         results.sort(key=lambda x: (signal_order.get(x["signal"], 3), -x["visibility_score"]))
 
-        return {"brand": brand, "competitor": competitor, "original_query": query, "dimensions": results}
+        return {"brand": brand, "original_query": query, "dimensions": results}
 
     async def watchlist(
         self,

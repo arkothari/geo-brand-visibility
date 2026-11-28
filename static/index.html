@@ -1918,17 +1918,28 @@
       summary.appendChild(span);
     });
 
-    // Head-to-head against the top competitor (scored on the same responses)
-    const rival = data.competitor;
+    // Head-to-head against whoever leads each dimension (scored on the same responses)
     const LEVEL_BAND = 5;   // scores within 5 points read as level
-    const compared = rival ? (data.dimensions || []).filter(d => d.competitor_score != null) : [];
+    const compared = (data.dimensions || []).filter(d => d.competitor && d.competitor_score != null);
     if (compared.length) {
       const ahead = compared.filter(d => d.visibility_score - d.competitor_score > LEVEL_BAND).length;
       const chip = document.createElement('span');
       chip.className = `delta-badge ${ahead * 2 >= compared.length ? 'delta-up' : 'delta-down'}`;
       chip.style.fontSize = 'var(--type-caption-size)';
-      chip.textContent = `Ahead of ${rival} on ${ahead} of ${compared.length}`;
+      chip.textContent = `Ahead of the leading rival on ${ahead} of ${compared.length}`;
       summary.appendChild(chip);
+
+      const leaders = {};
+      compared.forEach(d => { leaders[d.competitor] = (leaders[d.competitor] || 0) + 1; });
+      const ranked = Object.entries(leaders).sort((a, b) => b[1] - a[1]);
+      const who = document.createElement('span');
+      who.className = 'delta-badge delta-flat';
+      who.style.fontSize = 'var(--type-caption-size)';
+      who.textContent = ranked.length === 1
+        ? `Same leading rival throughout: ${ranked[0][0]}`
+        : `${ranked.length} different leading rivals: ` +
+          ranked.slice(0, 3).map(([n, c]) => `${n} (${c})`).join(', ') + (ranked.length > 3 ? '…' : '');
+      summary.appendChild(who);
     }
 
     // Cards
@@ -1937,6 +1948,7 @@
       const sc  = Math.round(dim.visibility_score || 0);
       const mr  = Math.round((dim.mention_rate || 0) * 100);
       const col = scoreColor(sc);
+      const rival = dim.competitor;
 
       let metrics;
       if (rival && dim.competitor_score != null) {
@@ -1977,7 +1989,8 @@
             </div>
             <span class="opp-mr">Mentioned ${mr}%</span>
           </div>
-        </div>`;
+        </div>
+        <p class="opp-cmp-verdict level">No rival mentioned in these answers</p>`;
       }
 
       const card = document.createElement('div');
@@ -2013,7 +2026,7 @@
           brand:  _lastRequest.brand,
           locale: _lastRequest.locale,
           details: _lastRequest.details || [],
-          competitor: (_lastResult.competitors && _lastResult.competitors[0]) ? _lastResult.competitors[0].name : null,
+          known_competitors: (_lastResult.competitors || []).slice(0, 10).map(c => c.name),
         }),
       });
       if (!res.ok) {
