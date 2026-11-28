@@ -127,7 +127,7 @@ class LLMService:
             f'alternatives to "{brand}" (competitors that sell the same kind of product or service). '
             f'Exclude "{brand}" itself, and exclude non-competitors such as review sites, rating agencies, '
             f'regulators, publishers, comparison sites, retailers, and generic terms. '
-            f'Order them by how prominently they are recommended. '
+            f'Include every one the responses mention, up to 30; their order does not matter. '
             f'Return ONLY a JSON array of unique proper names.\n\n'
             f"Responses:\n{combined}"
         )
@@ -169,7 +169,7 @@ class LLMService:
             )
             try:
                 response = await self.client.messages.create(
-                    model=self.fast_model, max_tokens=600,
+                    model=self.fast_model, max_tokens=1800,
                     messages=[{"role": "user", "content": prompt}],
                 )
                 text = next(b.text for b in response.content if b.type == "text")

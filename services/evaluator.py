@@ -71,15 +71,23 @@ class BrandEvaluator:
             self.llm.analyze_brand_positioning(all_responses, brand, query, brand_aliases),
         )
 
-        # Step 5: Score each competitor across all responses (aliases merge "Amex" with "American Express")
+        # Step 5: Score EVERY competitor the answers name, then rank by the numbers. (Cutting the list to the
+        # extractor's first N names before scoring dropped lenders mentioned in many answers in favour of
+        # ones mentioned once.) Aliases merge "Amex" with "American Express".
         comp_alias_map = await self.llm.resolve_aliases(competitor_names)
-        rivals = self._distinct_rivals(competitor_names, comp_alias_map, brand, brand_aliases, 12)
         competitor_data: List[Dict] = []
-        for name in rivals:
-            comp_mentions = [self.llm.extract_mentions(r, name, comp_alias_map.get(name.lower())) for r in all_responses]
+        for members in self._rival_groups(competitor_names, comp_alias_map, brand, brand_aliases, 30):
+            def answers_naming(n: str) -> int:
+                return sum(1 for r in all_responses if self.llm.extract_mentions(r, n)["mentioned"])
+            name = max(members, key=answers_naming)      # the name the answers use most (first one on a tie)
+            group_names = {n for m in members for n in (m, *comp_alias_map.get(m.lower(), []))}
+            aliases = [n for n in group_names if n.lower() != name.lower()]
+            comp_mentions = [self.llm.extract_mentions(r, name, aliases) for r in all_responses]
             comp_hits = [m for m in comp_mentions if m["mentioned"]]
             if not comp_hits:
                 continue
+            if self._is_ordinary_word(name, all_responses):
+                continue   # can't be measured reliably: its mentions would mostly be the ordinary word
             comp_rate = len(comp_hits) / len(all_responses)
             comp_pos = [m["position"] for m in comp_hits if m["position"] is not None]
             comp_avg = sum(comp_pos) / len(comp_pos) if comp_pos else 5.0
@@ -147,7 +155,7 @@ class BrandEvaluator:
             "visibility_score": round(overall_visibility, 1),
             "rank_among_competitors": rank,
             "total_competitors": len(competitor_data),
-            "competitors": competitor_data,
+            "competitors": competitor_data[:15],   # already ranked; rank and total above use all of them
             "sentiment_score": round(sentiment.get("score", 0.0), 2),
             "sentiment_label": sentiment.get("label", "neutral"),
             "sentiment_context": sentiment.get("context", ""),
@@ -382,21 +390,35 @@ class BrandEvaluator:
     def _same_company(name_a: str, aliases_a: List[str], name_b: str, aliases_b: List[str]) -> bool:
         return bool({name_a.lower(), *(a.lower() for a in aliases_a)} & {name_b.lower(), *(a.lower() for a in aliases_b)})
 
-    def _distinct_rivals(self, names: List[str], alias_map: Dict[str, List[str]], brand: str,
-                         brand_aliases: List[str], limit: int) -> List[str]:
-        """Drop the brand itself ("JPMorgan Chase" for Chase) and companies already listed under another
-        name ("Amex" after "American Express"), so nobody is counted or ranked twice."""
-        kept: List[str] = []
+    def _rival_groups(self, names: List[str], alias_map: Dict[str, List[str]], brand: str,
+                      brand_aliases: List[str], limit: int) -> List[List[str]]:
+        """Group names that are the same company ("Quicken Loans" / "Rocket Mortgage", "Amex" / "American
+        Express") so each is scored once, with all its names counted. Drops the brand itself
+        ("JPMorgan Chase" for Chase)."""
+        groups: List[List[str]] = []
         for name in names:
             aliases = alias_map.get(name.lower(), [])
             if self._same_company(name, aliases, brand, brand_aliases):
                 continue
-            if any(self._same_company(name, aliases, k, alias_map.get(k.lower(), [])) for k in kept):
-                continue
-            kept.append(name)
-            if len(kept) >= limit:
-                break
-        return kept
+            for group in groups:
+                if any(self._same_company(name, aliases, m, alias_map.get(m.lower(), [])) for m in group):
+                    group.append(name)
+                    break
+            else:
+                if len(groups) < limit:
+                    groups.append([name])
+        return groups
+
+    @staticmethod
+    def _is_ordinary_word(name: str, texts: List[str]) -> bool:
+        """True for a one-word name ("Rate", "Target") that the answers also use as plain lowercase text.
+        Counting those would score every "interest rate" as a mention. A real brand name almost never
+        shows up in lowercase, so this needs no dictionary."""
+        words = re.findall(r"[A-Za-z0-9]+", name)
+        if len(words) != 1 or not name[:1].isupper():
+            return False   # several words, or a brand deliberately written lowercase (eToro, iPhone)
+        plain = re.compile(r"(?<![A-Za-z0-9])" + re.escape(words[0].lower()) + r"(?![A-Za-z0-9])")
+        return any(plain.search(t) for t in texts)
 
     @staticmethod
     def _clean_details(details: Optional[List[Dict]]) -> List[Dict]:
