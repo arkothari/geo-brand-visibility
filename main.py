@@ -1,3 +1,4 @@
+import logging
 import os
 import secrets
 import sys
@@ -30,6 +31,25 @@ from routers import auth as auth_router
 from services.llm_service import LLMService
 from services.evaluator import BrandEvaluator
 from services.providers import ClaudeProvider, OpenAIProvider, GeminiProvider, PerplexityProvider
+
+
+logging.basicConfig(level=logging.INFO, format="%(levelname)s: %(name)s: %(message)s")
+logger = logging.getLogger("geo")
+
+NOT_AVAILABLE = "The analysis service isn't available right now. Please contact your administrator."
+NO_MODELS = "None of the selected AI models are available. Pick a different one, or contact your administrator."
+
+
+def _failure(exc: Exception, action: str) -> HTTPException:
+    """Log the real error with a short reference and give the user a plain message.
+    Raw provider errors can include request IDs and internals, and mean nothing to a user."""
+    ref = secrets.token_hex(4)
+    logger.error("%s failed [ref %s]: %s", action, ref, exc, exc_info=exc)
+    if any(k in type(exc).__name__.lower() for k in ("ratelimit", "overloaded", "timeout", "connection")):
+        msg = "The AI services are busy right now. Please wait a minute and try again."
+    else:
+        msg = "Something went wrong while running this analysis. Please try again."
+    return HTTPException(status_code=500, detail=f"{msg} (reference {ref})")
 
 
 @asynccontextmanager
@@ -167,27 +187,27 @@ def _select_providers(names):
         if name in _provider_map and _provider_map[name].is_configured
     ]
     if not selected:
-        raise HTTPException(status_code=400, detail="None of the requested providers are configured.")
+        raise HTTPException(status_code=400, detail=NO_MODELS)
     return selected
 
 
 @app.post("/api/clarify", response_model=ClarifyResponse)
 async def clarify_query(request: ClarifyRequest, user: User = Depends(active_user)):
     if not anthropic_key:
-        raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY not configured.")
+        raise HTTPException(status_code=503, detail=NOT_AVAILABLE)
     try:
         async with usage.track(user, "clarify", usage.estimate_calls("clarify"),
                                query=usage.clip(request.query), locale=request.locale):
             questions = await llm_service.generate_clarifying_questions(request.query, request.locale)
         return {"questions": questions}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _failure(e, "clarifying questions")
 
 
 @app.post("/api/evaluate", response_model=EvaluationResponse)
 async def evaluate_brand(request: EvaluationRequest, user: User = Depends(active_user)):
     if not anthropic_key:
-        raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY not configured.")
+        raise HTTPException(status_code=503, detail=NOT_AVAILABLE)
 
     selected = _select_providers(request.providers)
 
@@ -208,13 +228,13 @@ async def evaluate_brand(request: EvaluationRequest, user: User = Depends(active
             )
         return result
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _failure(e, "evaluation")
 
 
 @app.post("/api/simulate", response_model=SimulationResult)
 async def simulate_impact(request: SimulationRequest, user: User = Depends(active_user)):
     if not anthropic_key:
-        raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY not configured.")
+        raise HTTPException(status_code=503, detail=NOT_AVAILABLE)
 
     selected = _select_providers(request.providers)
 
@@ -236,13 +256,13 @@ async def simulate_impact(request: SimulationRequest, user: User = Depends(activ
             )
         return result
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _failure(e, "simulation")
 
 
 @app.post("/api/watchlist", response_model=WatchlistResponse)
 async def competitor_watchlist(request: WatchlistRequest, user: User = Depends(active_user)):
     if not anthropic_key:
-        raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY not configured.")
+        raise HTTPException(status_code=503, detail=NOT_AVAILABLE)
 
     selected = _select_providers(request.providers)
 
@@ -269,13 +289,13 @@ async def competitor_watchlist(request: WatchlistRequest, user: User = Depends(a
             )
         return result
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _failure(e, "watchlist")
 
 
 @app.post("/api/opportunity", response_model=OpportunityResponse)
 async def opportunity_map(request: OpportunityRequest, user: User = Depends(active_user)):
     if not anthropic_key:
-        raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY not configured.")
+        raise HTTPException(status_code=503, detail=NOT_AVAILABLE)
     try:
         async with usage.track(
             user, "opportunity", usage.estimate_calls("opportunity"),
@@ -290,9 +310,11 @@ async def opportunity_map(request: OpportunityRequest, user: User = Depends(acti
             )
         return result
     except ValueError as e:
-        raise HTTPException(status_code=422, detail=str(e))
+        if str(e).startswith("Could not generate opportunity dimensions"):
+            raise HTTPException(status_code=422, detail="Couldn't generate the query angles this time. Please try again.")
+        raise _failure(e, "opportunity map")
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise _failure(e, "opportunity map")
 
 
 if __name__ == "__main__":

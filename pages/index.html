@@ -1251,6 +1251,39 @@
     });
   }
 
+  // ── Errors: plain language, never raw server text ──────────────────────────
+  const NETWORK_MESSAGE = "Couldn't reach the server. Check your connection and try again.";
+  const GENERIC_MESSAGE = 'Something went wrong. Please try again.';
+  const FIELD_NAMES = { query: 'Question', brand: 'Brand', change_description: 'Change', competitors: 'Competitors', locale: 'Market' };
+
+  async function apiError(res, fallback = GENERIC_MESSAGE) {
+    const body = await res.json().catch(() => ({}));
+    const d = body.detail;
+    if (typeof d === 'string' && d) return d;
+    if (Array.isArray(d) && d.length) {            // the server rejected a field
+      const e = d[0], field = FIELD_NAMES[e.loc && e.loc[e.loc.length - 1]] || 'One of the fields';
+      const why = e.type === 'string_too_short' ? `needs at least ${e.ctx && e.ctx.min_length} characters`
+                : e.type === 'missing' ? 'is required' : "isn't valid";
+      return `${field} ${why}.`;
+    }
+    return fallback;
+  }
+  function userMessage(err) {
+    if (err instanceof TypeError && /fetch|network|load failed/i.test(err.message)) return NETWORK_MESSAGE;
+    if (err instanceof TypeError || err instanceof SyntaxError) {   // a bug on our side, not something to show raw
+      console.error(err);
+      return GENERIC_MESSAGE;
+    }
+    return err.message;
+  }
+
+  function showFormError(title, body, showAdvice = true) {
+    document.getElementById('errorTitle').textContent = title;
+    document.getElementById('errorBody').textContent = body;
+    document.querySelector('#errorAlert .alert-action').classList.toggle('hidden', !showAdvice);
+    document.getElementById('errorAlert').classList.remove('hidden');
+  }
+
   // ── Form submit: ask for clarifying details first, then evaluate ───────────
   function setSubmitBusy(busy, label) {
     const btn = document.getElementById('submitBtn');
@@ -1312,6 +1345,16 @@
     const locale = document.getElementById('locale').value;
 
     document.getElementById('errorAlert').classList.add('hidden');
+    if (query.length < 5) {
+      showFormError('Check your inputs', 'Enter a question of at least 5 characters.', false);
+      document.getElementById('query').focus();
+      return;
+    }
+    if (!document.getElementById('brand').value.trim()) {
+      showFormError('Check your inputs', 'Enter the brand you want to evaluate.', false);
+      document.getElementById('brand').focus();
+      return;
+    }
     document.getElementById('results').classList.add('hidden');
     document.getElementById('loadingText').textContent = 'Working out what an AI assistant would ask…';
     document.getElementById('loading').classList.remove('hidden');
@@ -1404,12 +1447,8 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query, brand, num_samples: numSamples, providers, locale, details }),
       });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: res.statusText }));
-        throw new Error(err.detail || 'Evaluation failed');
-      }
+      if (!res.ok) throw new Error(await apiError(res));
       const data = await res.json();
-      console.log('Evaluation response:', data);
       renderResults(data);
       // Store baseline so the impact simulator can reference it
       _lastResult  = data;
@@ -1418,8 +1457,7 @@
       document.getElementById('watchlistSection').classList.remove('hidden');
       document.getElementById('opportunitySection').classList.remove('hidden');
     } catch (err) {
-      document.getElementById('errorBody').textContent = err.message;
-      document.getElementById('errorAlert').classList.remove('hidden');
+      showFormError("The evaluation couldn't complete", userMessage(err));
     } finally {
       document.getElementById('loading').classList.add('hidden');
       setSubmitBusy(false);
@@ -2053,17 +2091,14 @@
           details:            _lastRequest.details || [],
         }),
       });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: res.statusText }));
-        throw new Error(err.detail || 'Simulation failed');
-      }
+      if (!res.ok) throw new Error(await apiError(res));
       const simData = await res.json();
       if (runId !== _runId) return;
       renderSimulation(simData, _lastResult);
     } catch (err) {
       if (runId !== _runId) return;
       const errEl = document.getElementById('simError');
-      errEl.textContent = `Simulation failed: ${err.message}`;
+      errEl.textContent = `Simulation failed. ${userMessage(err)}`;
       errEl.classList.remove('hidden');
     } finally {
       if (runId === _runId) {
@@ -2159,16 +2194,13 @@
           details:     _lastRequest.details || [],
         }),
       });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: res.statusText }));
-        throw new Error(err.detail || 'Watchlist failed');
-      }
+      if (!res.ok) throw new Error(await apiError(res));
       const wlData = await res.json();
       if (runId !== _runId) return;
       renderWatchlist(wlData);
     } catch (err) {
       if (runId !== _runId) return;
-      errEl.textContent = `Watchlist failed: ${err.message}`;
+      errEl.textContent = `Watchlist failed. ${userMessage(err)}`;
       errEl.classList.remove('hidden');
     } finally {
       if (runId === _runId) {
@@ -2319,17 +2351,14 @@
           known_competitors: (_lastResult.competitors || []).slice(0, 10).map(c => c.name),
         }),
       });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({ detail: res.statusText }));
-        throw new Error(err.detail || 'Opportunity mapping failed');
-      }
+      if (!res.ok) throw new Error(await apiError(res));
       const oppData = await res.json();
       if (runId !== _runId) return;
       renderOpportunityMap(oppData);
     } catch (err) {
       if (runId !== _runId) return;
       const errEl = document.getElementById('oppError');
-      errEl.textContent = `Opportunity mapping failed: ${err.message}`;
+      errEl.textContent = `Opportunity mapping failed. ${userMessage(err)}`;
       errEl.classList.remove('hidden');
     } finally {
       if (runId === _runId) {
