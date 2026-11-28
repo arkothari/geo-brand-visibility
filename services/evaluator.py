@@ -18,8 +18,10 @@ class BrandEvaluator:
         providers: List[LLMProvider],
         locale: str = "Global (no region)",
         details: Optional[List[Dict]] = None,
+        competitors: Optional[List[str]] = None,
     ) -> Dict:
         localized_query = self._build_query(query, locale, details)
+        pinned = [c for c in (competitors or []) if c.strip()]   # competitors the user asked to see
 
         # Step 1: Query every provider concurrently (each runs num_samples queries in parallel)
         async def query_provider(provider: LLMProvider):
@@ -30,7 +32,7 @@ class BrandEvaluator:
 
         raw_results, alias_map = await asyncio.gather(
             asyncio.gather(*[query_provider(p) for p in providers]),
-            self.llm.resolve_aliases([brand]),
+            self.llm.resolve_aliases([brand, *pinned]),
         )
         brand_aliases = alias_map.get(brand.lower(), [])
 
@@ -74,31 +76,41 @@ class BrandEvaluator:
         # Step 5: Score EVERY competitor the answers name, then rank by the numbers. (Cutting the list to the
         # extractor's first N names before scoring dropped lenders mentioned in many answers in favour of
         # ones mentioned once.) Aliases merge "Amex" with "American Express".
-        comp_alias_map = await self.llm.resolve_aliases(competitor_names)
+        # The user's own competitors come first: they are always shown (even if no answer mentions them),
+        # under the name the user typed, and any AI-named duplicate of them merges into them.
+        comp_alias_map = await self.llm.resolve_aliases([*pinned, *competitor_names])
+        pinned_keys = {p.lower() for p in pinned}
         competitor_data: List[Dict] = []
-        for members in self._rival_groups(competitor_names, comp_alias_map, brand, brand_aliases, 30):
+        for members in self._rival_groups([*pinned, *competitor_names], comp_alias_map, brand, brand_aliases, 30):
+            user_added = members[0].lower() in pinned_keys
             def answers_naming(n: str) -> int:
                 return sum(1 for r in all_responses if self.llm.extract_mentions(r, n)["mentioned"])
-            name = max(members, key=answers_naming)      # the name the answers use most (first one on a tie)
+            # Your name wins; otherwise the name the answers use most (first one on a tie).
+            name = members[0] if user_added else max(members, key=answers_naming)
             group_names = {n for m in members for n in (m, *comp_alias_map.get(m.lower(), []))}
             aliases = [n for n in group_names if n.lower() != name.lower()]
             comp_mentions = [self.llm.extract_mentions(r, name, aliases) for r in all_responses]
             comp_hits = [m for m in comp_mentions if m["mentioned"]]
-            if not comp_hits:
+            if not comp_hits and not user_added:
                 continue
-            if self._is_ordinary_word(name, all_responses):
+            if not user_added and self._is_ordinary_word(name, all_responses):
                 continue   # can't be measured reliably: its mentions would mostly be the ordinary word
             comp_rate = len(comp_hits) / len(all_responses)
             comp_pos = [m["position"] for m in comp_hits if m["position"] is not None]
-            comp_avg = sum(comp_pos) / len(comp_pos) if comp_pos else 5.0
+            comp_avg = (sum(comp_pos) / len(comp_pos) if comp_pos else 5.0) if comp_hits else None
             competitor_data.append({
                 "name": name,
                 "mention_count": len(comp_hits),
-                "avg_position": round(comp_avg, 1),
+                "avg_position": round(comp_avg, 1) if comp_avg is not None else None,
                 "visibility_score": round(self._score(comp_rate, comp_avg), 1),
+                "user_added": user_added,
             })
 
         competitor_data.sort(key=lambda x: x["visibility_score"], reverse=True)
+        # Returned: every competitor the user asked for, plus the best of the rest (rank and total use all of them).
+        user_rows = [c for c in competitor_data if c["user_added"]]
+        other_rows = [c for c in competitor_data if not c["user_added"]][: max(0, 15 - len(user_rows))]
+        shown_competitors = sorted(user_rows + other_rows, key=lambda x: x["visibility_score"], reverse=True)
 
         # Step 6: Brand rank
         rank: Optional[int] = None
@@ -155,7 +167,7 @@ class BrandEvaluator:
             "visibility_score": round(overall_visibility, 1),
             "rank_among_competitors": rank,
             "total_competitors": len(competitor_data),
-            "competitors": competitor_data[:15],   # already ranked; rank and total above use all of them
+            "competitors": shown_competitors,
             "sentiment_score": round(sentiment.get("score", 0.0), 2),
             "sentiment_label": sentiment.get("label", "neutral"),
             "sentiment_context": sentiment.get("context", ""),

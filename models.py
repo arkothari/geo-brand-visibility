@@ -31,6 +31,7 @@ class EvaluationRequest(BaseModel):
     )
     locale: str = Field(default="Global (no region)", description="Geographic market context")
     details: List[DetailAnswer] = Field(default_factory=list, max_length=6, description="User-supplied answers to clarifying questions")
+    competitors: List[str] = Field(default_factory=list, max_length=5, description="Competitors to compare whether or not the AI models mention them")
 
 
 class BrandPositioning(BaseModel):
@@ -43,8 +44,9 @@ class BrandPositioning(BaseModel):
 class CompetitorInfo(BaseModel):
     name: str
     mention_count: int
-    avg_position: float
+    avg_position: Optional[float] = None      # None when no answer mentioned it
     visibility_score: float
+    user_added: bool = False                  # the user asked for this competitor to be compared
 
 
 class ProviderResult(BaseModel):

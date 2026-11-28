@@ -718,6 +718,22 @@
         </div>
       </div>
 
+      <!-- Competitors the user wants compared -->
+      <div class="field-group">
+        <label class="field-label" for="competitors">Competitors to include (optional)</label>
+        <input
+          id="competitors" name="competitors" type="text"
+          class="field-input"
+          placeholder="e.g. Chase, Citizens, Wells Fargo"
+          maxlength="300"
+          autocomplete="off"
+          aria-describedby="competitors-hint"
+        />
+        <p id="competitors-hint" style="font-size: var(--type-caption-size); color: var(--token-text-muted);">
+          The AI models' own picks are added automatically. List others you want compared, up to 5, separated by commas.
+        </p>
+      </div>
+
       <!-- Market / region -->
       <div class="field-group">
         <label class="field-label" for="locale">Market / region</label>
@@ -1254,6 +1270,22 @@
     });
   }
 
+  // The competitors field: trimmed, de-duplicated (ignoring case), blanks dropped.
+  function parseCompetitors(text) {
+    const seen = new Set(), out = [];
+    text.split(',').forEach(raw => {
+      const name = raw.trim().replace(/\s+/g, ' ');
+      if (name && !seen.has(name.toLowerCase())) { seen.add(name.toLowerCase()); out.push(name); }
+    });
+    return out;
+  }
+
+  // The 10 best-scoring competitors, plus anything the user asked for even if it ranks lower.
+  function visibleCompetitors(list) {
+    const all = list || [];
+    return [...all.slice(0, 10), ...all.slice(10).filter(c => c.user_added)];
+  }
+
   function renderDetailChips(el, label, details) {
     if (!details || !details.length) { el.innerHTML = ''; el.classList.add('hidden'); return; }
     el.innerHTML = `<span>${escHtml(label)}</span>` + details.map(x =>
@@ -1274,6 +1306,7 @@
     if (Array.isArray(d) && d.length) {            // the server rejected a field
       const e = d[0], field = FIELD_NAMES[e.loc && e.loc[e.loc.length - 1]] || 'One of the fields';
       const why = e.type === 'string_too_short' ? `needs at least ${e.ctx && e.ctx.min_length} characters`
+                : e.type === 'too_long' ? `can have at most ${e.ctx && e.ctx.max_length} entries`
                 : e.type === 'missing' ? 'is required' : "isn't valid";
       return `${field} ${why}.`;
     }
@@ -1367,6 +1400,11 @@
       document.getElementById('brand').focus();
       return;
     }
+    if (parseCompetitors(document.getElementById('competitors').value).length > 5) {
+      showFormError('Check your inputs', 'Add up to 5 competitors, separated by commas.', false);
+      document.getElementById('competitors').focus();
+      return;
+    }
     document.getElementById('results').classList.add('hidden');
     document.getElementById('loadingText').textContent = 'Working out what an AI assistant would ask…';
     document.getElementById('loading').classList.remove('hidden');
@@ -1435,6 +1473,7 @@
     const numSamples = parseInt(document.getElementById('numSamples').value);
     const locale     = document.getElementById('locale').value;
     const providers  = [...activeProviders];
+    const competitors = parseCompetitors(document.getElementById('competitors').value);
     _currentBrand    = brand;
 
     ++_runId;
@@ -1458,12 +1497,14 @@
       const res = await fetch('/api/evaluate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query, brand, num_samples: numSamples, providers, locale, details }),
+        body: JSON.stringify({ query, brand, num_samples: numSamples, providers, locale, details, competitors }),
       });
       if (!res.ok) throw new Error(await apiError(res));
       const data = await res.json();
       renderResults(data);
       document.getElementById('pendingDetails').classList.add('hidden');   // the results now show them
+      const wlInput = document.getElementById('competitorInput');
+      if (competitors.length && !wlInput.value.trim()) wlInput.value = competitors.join(', ');
       // Store baseline so the impact simulator can reference it
       _lastResult  = data;
       _lastRequest = { query, brand, providers: [...activeProviders], locale, numSamples, details };
@@ -1515,7 +1556,7 @@
 
     const pts = [{ name: d.brand, you: true, x: (d.mention_rate || 0) * 100, y: rankScore(d.avg_position),
                    pos: d.avg_position, score: d.visibility_score }];
-    (d.competitors || []).slice(0, 10).forEach(c => pts.push({ name: c.name, you: false, x: (c.mention_count / total) * 100,
+    visibleCompetitors(d.competitors).forEach(c => pts.push({ name: c.name, you: false, userAdded: !!c.user_added, x: (c.mention_count / total) * 100,
                    y: rankScore(c.avg_position), pos: c.avg_position, score: c.visibility_score }));
 
     const W = 640, H = 380, L = 56, R = 624, T = 14, B = 330;
@@ -1536,18 +1577,21 @@
     // Direct labels: the brand plus the three strongest rivals. Each tries right, left, below,
     // then above its dot and takes the first spot that doesn't cover a corner label, a dot or another label.
     const obstacles = [
-      { x0: L + 18, x1: L + 100, y0: T + 6,  y1: T + 22 },   // Niche picks
-      { x0: R - 62, x1: R - 6,   y0: T + 6,  y1: T + 22 },   // Leaders
-      { x0: L + 18, x1: L + 92,  y0: B - 24, y1: B - 6 },    // Hard to find
-      { x0: R - 150, x1: R - 6,  y0: B - 24, y1: B - 6 },    // Present, not preferred
+      { x0: L + 18, x1: L + 100, y0: T + 7,  y1: T + 19 },   // Niche picks
+      { x0: R - 62, x1: R - 6,   y0: T + 7,  y1: T + 19 },   // Leaders
+      { x0: L + 18, x1: L + 92,  y0: B - 21, y1: B - 9 },    // Hard to find
+      { x0: R - 150, x1: R - 6,  y0: B - 21, y1: B - 9 },    // Present, not preferred
+      { x0: L - 14, x1: R + 14,  y0: B + 10, y1: B + 24 },   // x-axis numbers
+      { x0: 0,      x1: L - 2,   y0: T - 8,  y1: B + 8 },    // y-axis ranks
     ];
     const overlaps = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
-    const labelled = [pts[0], ...pts.slice(1).sort((a, b) => b.score - a.score).slice(0, 3)];
+    const rivals = pts.slice(1);
+    const labelled = [pts[0], ...rivals.filter(p => p.userAdded), ...rivals.filter(p => !p.userAdded).sort((a, b) => b.score - a.score).slice(0, 3)];
     labelled.forEach(pt => {
       const w = pt.name.length * 6.1 + 4, rad = pt.you ? 9 : 6;
       const spots = [
-        { anchor: 'start',  x: pt.cx + rad + 5,  y: pt.cy + 4,        rect: { x0: pt.cx + rad + 4, x1: pt.cx + rad + 4 + w, y0: pt.cy - 8, y1: pt.cy + 8 } },
-        { anchor: 'end',    x: pt.cx - rad - 5,  y: pt.cy + 4,        rect: { x0: pt.cx - rad - 4 - w, x1: pt.cx - rad - 4, y0: pt.cy - 8, y1: pt.cy + 8 } },
+        { anchor: 'start',  x: pt.cx + rad + 5,  y: pt.cy + 4,        rect: { x0: pt.cx + rad + 4, x1: pt.cx + rad + 4 + w, y0: pt.cy - 6, y1: pt.cy + 6 } },
+        { anchor: 'end',    x: pt.cx - rad - 5,  y: pt.cy + 4,        rect: { x0: pt.cx - rad - 4 - w, x1: pt.cx - rad - 4, y0: pt.cy - 6, y1: pt.cy + 6 } },
         { anchor: 'middle', x: pt.cx,            y: pt.cy + rad + 14, rect: { x0: pt.cx - w / 2, x1: pt.cx + w / 2, y0: pt.cy + rad + 3, y1: pt.cy + rad + 18 } },
         { anchor: 'middle', x: pt.cx,            y: pt.cy - rad - 6,  rect: { x0: pt.cx - w / 2, x1: pt.cx + w / 2, y0: pt.cy - rad - 19, y1: pt.cy - rad - 3 } },
         // For dots near the left/right edge: hang the label below or above, aligned to the dot's edge.
@@ -1775,8 +1819,9 @@
     const tbody = document.getElementById('compTable');
     tbody.innerHTML = '';
     tbody.appendChild(buildCompRow(d.brand, '—', d.avg_position, d.visibility_score, true));
-    (d.competitors || []).slice(0, 10).forEach(c => {
-      tbody.appendChild(buildCompRow(c.name, c.mention_count, c.avg_position, c.visibility_score, false));
+    visibleCompetitors(d.competitors).forEach(c => {
+      const note = c.user_added ? (c.mention_count ? 'Added by you' : 'Added by you · not mentioned in any answer') : '';
+      tbody.appendChild(buildCompRow(c.name, c.mention_count, c.avg_position, c.visibility_score, false, note));
     });
 
     renderQuadrant(d);
@@ -1869,7 +1914,7 @@
     }
   }
 
-  function buildCompRow(name, mentions, avgPos, score, isYou) {
+  function buildCompRow(name, mentions, avgPos, score, isYou, note = '') {
     const sc = Math.round(score || 0);
     const col = scoreColor(sc);
     const tr = document.createElement('tr');
@@ -1878,6 +1923,7 @@
     tr.innerHTML = `
       <td style="font-size:var(--type-label-2-size);font-weight:600;color:var(--token-text-primary);">
         ${isYou ? '<span class="you-label">You</span>' : ''}${escHtml(name)}
+        ${note ? `<div class="alias-note" style="font-weight:400;">${escHtml(note)}</div>` : ''}
       </td>
       <td class="td-center">${escHtml(String(mentions))}</td>
       <td class="td-center">${escHtml(posText)}</td>
@@ -2354,7 +2400,7 @@
           brand:  _lastRequest.brand,
           locale: _lastRequest.locale,
           details: _lastRequest.details || [],
-          known_competitors: (_lastResult.competitors || []).slice(0, 10).map(c => c.name),
+          known_competitors: (_lastResult.competitors || []).slice(0, 15).map(c => c.name),
         }),
       });
       if (!res.ok) throw new Error(await apiError(res));

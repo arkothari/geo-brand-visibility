@@ -40,6 +40,17 @@ NOT_AVAILABLE = "The analysis service isn't available right now. Please contact 
 NO_MODELS = "None of the selected AI models are available. Pick a different one, or contact your administrator."
 
 
+def _clean_names(names, limit: int = 5):
+    """Trim, drop blanks and case-insensitive duplicates, keep the first `limit`."""
+    seen, out = set(), []
+    for n in names:
+        n = " ".join(str(n).split())[:60]
+        if n and n.lower() not in seen:
+            seen.add(n.lower())
+            out.append(n)
+    return out[:limit]
+
+
 def _failure(exc: Exception, action: str) -> HTTPException:
     """Log the real error with a short reference and give the user a plain message.
     Raw provider errors can include request IDs and internals, and mean nothing to a user."""
@@ -216,7 +227,7 @@ async def evaluate_brand(request: EvaluationRequest, user: User = Depends(active
             user, "evaluate", usage.estimate_calls("evaluate", len(selected), request.num_samples),
             brand=request.brand, query=usage.clip(request.query), locale=request.locale,
             providers=[p.name for p in selected], samples=request.num_samples,
-            clarifying_answers=len(request.details),
+            clarifying_answers=len(request.details), competitors=_clean_names(request.competitors),
         ):
             result = await evaluator.evaluate(
                 query=request.query,
@@ -225,6 +236,7 @@ async def evaluate_brand(request: EvaluationRequest, user: User = Depends(active
                 providers=selected,
                 locale=request.locale,
                 details=[d.model_dump() for d in request.details],
+                competitors=_clean_names(request.competitors),
             )
         return result
     except Exception as e:
