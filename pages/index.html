@@ -671,6 +671,9 @@
     <p style="margin-top: var(--space-8); font-size: var(--type-body-size); color: var(--token-text-secondary);">
       Measure your brand's visibility across AI models and get ranked recommendations
     </p>
+    <p style="margin-top: var(--space-4); font-size: var(--type-caption-size); color: var(--token-text-muted);">
+      GEO (generative engine optimisation) is about being included in the answers AI assistants give.
+    </p>
   </header>
 
   <!-- Evaluation form -->
@@ -704,13 +707,13 @@
           />
         </div>
         <div class="field-group">
-          <label class="field-label" for="numSamples">Samples per model</label>
+          <label class="field-label" for="numSamples">How thorough</label>
           <select id="numSamples" name="numSamples" class="field-select" aria-describedby="samples-hint">
-            <option value="3">3 samples — fast (~20 s)</option>
-            <option value="5">5 samples — thorough (~35 s)</option>
+            <option value="3">Quick (about 20 seconds)</option>
+            <option value="5">Thorough (about 35 seconds)</option>
           </select>
           <p id="samples-hint" style="font-size: var(--type-caption-size); color: var(--token-text-muted);">
-            More samples = more reliable ranking
+            A thorough run asks each AI model more times, so the ranking is more reliable
           </p>
         </div>
       </div>
@@ -767,13 +770,9 @@
           class="flex-wrap-gap"
           role="group"
           aria-labelledby="models-label"
-          aria-describedby="models-hint"
         >
           <span style="font-size: var(--type-caption-size); color: var(--token-text-muted);">Loading models…</span>
         </div>
-        <p id="models-hint" style="font-size: var(--type-caption-size); color: var(--token-text-muted);">
-          Dimmed models need their API key added to .env
-        </p>
       </div>
 
       <!-- Quick examples -->
@@ -836,7 +835,7 @@
   >
     <p class="alert-title" id="errorTitle">The evaluation couldn't complete</p>
     <p class="alert-body"  id="errorBody"></p>
-    <p class="alert-action">Check the error above, adjust your inputs or API keys, and try again.</p>
+    <p class="alert-action">Check the message above and try again. If it keeps happening, contact your administrator.</p>
   </div>
 
   <!-- Results -->
@@ -880,6 +879,10 @@
         <p id="sentCtx" style="font-size: var(--type-caption-size); color: var(--token-text-muted); margin-top: var(--space-4); text-align: center; max-width: 160px; line-height: 1.5;"></p>
       </div>
     </div>
+
+    <p style="font-size: var(--type-caption-size); color: var(--token-text-muted); line-height: 1.5; margin: 0 var(--space-4) var(--space-12);">
+      Visibility score (0–100): 60% how often AI answers mention your brand, 40% how high it ranks when mentioned.
+    </p>
 
     <!-- Visibility by AI model -->
     <div class="surface" style="padding: var(--space-24);">
@@ -977,7 +980,7 @@
             aria-describedby="changeDesc-hint"
           ></textarea>
           <p id="changeDesc-hint" style="font-size:var(--type-caption-size);color:var(--token-text-muted);">
-            Describe the change in plain language — it is injected as context into AI queries
+            Describe the change in plain language. The AI models are asked to answer as if it were true.
           </p>
         </div>
         <div style="margin-bottom: var(--space-20);">
@@ -997,7 +1000,7 @@
             <span id="simBtnSpinner" class="spinner hidden" aria-hidden="true"></span>
           </button>
           <p style="font-size: var(--type-caption-size); color: var(--token-text-muted);">
-            Uses same models and sample settings as the baseline evaluation
+            Uses the same models and thoroughness setting as the evaluation above
           </p>
         </div>
         <p id="simError" class="hidden" style="font-size:var(--type-caption-size);color:var(--token-feedback-danger);margin-top:var(--space-8);"></p>
@@ -1061,7 +1064,7 @@
           </div>
 
           <p style="font-size: var(--type-caption-size); color: var(--token-text-muted); margin-top: var(--space-16); padding-top: var(--space-16); border-top: 1px solid var(--token-border-default);">
-            Results are directional estimates. The simulation injects hypothetical context into AI queries — it does not reflect actual changes to model training data or weights.
+            Results are directional estimates. The simulator asks the AI models to answer as if the change were true. It does not reflect real changes to how the models were trained.
           </p>
         </div>
       </div>
@@ -1083,7 +1086,7 @@
             aria-describedby="competitor-hint"
           />
           <p id="competitor-hint" style="font-size:var(--type-caption-size);color:var(--token-text-muted);">
-            Enter the competitor brands exactly as they'd appear in an AI response
+            Brand names separated by commas. Short forms such as AmEx work too.
           </p>
         </div>
         <div style="display:flex; align-items:center; gap: var(--space-16); flex-wrap:wrap;">
@@ -1135,7 +1138,7 @@
             <span id="oppBtnSpinner" class="spinner hidden" aria-hidden="true"></span>
           </button>
           <p style="font-size: var(--type-caption-size); color: var(--token-text-muted);">
-            Generates 6 query variations and scores your brand on each — uses Claude only, ~20 s
+            Generates 6 query variations and scores your brand on each, about 20 s
           </p>
         </div>
         <p id="oppError" class="hidden" style="font-size:var(--type-caption-size);color:var(--token-feedback-danger);margin-top:var(--space-8);"></p>
@@ -1151,7 +1154,7 @@
           <!-- Cards -->
           <div id="oppGrid" class="opp-grid"></div>
           <p style="font-size: var(--type-caption-size); color: var(--token-text-muted); margin-top: var(--space-16);">
-            Scored using Claude with 2 samples per dimension — directional, not statistically definitive.
+            Each angle is scored from 2 AI answers, so treat results as directional, not statistically definitive.
           </p>
         </div>
       </div>
@@ -1224,24 +1227,26 @@
     const container = document.getElementById('providerToggles');
     container.innerHTML = '';
     activeProviders.clear();
-    allProviders.forEach(p => {
-      if (p.configured) activeProviders.add(p.name);
+    const available = allProviders.filter(p => p.configured);
+    if (!available.length) {
+      container.innerHTML = '<span style="font-size:var(--type-caption-size);color:var(--token-feedback-danger);">No AI models are available right now. Please contact your administrator.</span>';
+      return;
+    }
+    available.forEach(p => {
+      activeProviders.add(p.name);
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'provider-toggle';
       btn.dataset.name = p.name;
-      btn.setAttribute('aria-pressed', p.configured ? 'true' : 'false');
-      btn.setAttribute('aria-label', `${p.label}${!p.configured ? ' — API key missing' : ''}`);
-      if (!p.configured) btn.setAttribute('aria-disabled', 'true');
+      btn.setAttribute('aria-pressed', 'true');
+      btn.setAttribute('aria-label', p.label);
       btn.innerHTML = `<span class="provider-dot" style="background:${p.color}"></span>${escHtml(p.label)}`;
-      if (p.configured) {
-        btn.addEventListener('click', () => {
-          const on = activeProviders.has(p.name);
-          if (on && activeProviders.size === 1) return; // keep at least one
-          on ? activeProviders.delete(p.name) : activeProviders.add(p.name);
-          btn.setAttribute('aria-pressed', String(!on));
-        });
-      }
+      btn.addEventListener('click', () => {
+        const on = activeProviders.has(p.name);
+        if (on && activeProviders.size === 1) return; // keep at least one
+        on ? activeProviders.delete(p.name) : activeProviders.add(p.name);
+        btn.setAttribute('aria-pressed', String(!on));
+      });
       container.appendChild(btn);
     });
   }
@@ -1386,7 +1391,7 @@
     // Loading state
     const modelNames = allProviders.filter(p => providers.includes(p.name)).map(p => p.label.split(' ')[0]);
     document.getElementById('loadingText').textContent =
-      `Querying ${modelNames.join(', ')} across ${numSamples} samples each…`;
+      `Asking ${modelNames.join(', ')} (${numSamples} answers each)…`;
 
     document.getElementById('loading').classList.remove('hidden');
     document.getElementById('results').classList.add('hidden');
@@ -1972,10 +1977,10 @@
     document.getElementById('simAfterMR').textContent = `${afterMR}%`;
     const mrBadge = document.getElementById('simMRDelta');
     if (mrDelta > 0) {
-      mrBadge.textContent = `↑ +${mrDelta}pp`;
+      mrBadge.textContent = `↑ +${mrDelta} pts`;
       mrBadge.className = 'delta-badge delta-up';
     } else if (mrDelta < 0) {
-      mrBadge.textContent = `↓ ${mrDelta}pp`;
+      mrBadge.textContent = `↓ ${mrDelta} pts`;
       mrBadge.className = 'delta-badge delta-down';
     } else {
       mrBadge.textContent = '=';
