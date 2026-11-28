@@ -291,6 +291,17 @@
     }
     .example-pill:hover { background: #eef2ff; color: #4338ca; border-color: #a5b4fc; }
 
+    /* ── Signed-in user bar ── */
+    .user-bar {
+      display: flex; justify-content: flex-end; align-items: center; gap: var(--space-16);
+      font-size: var(--type-label-2-size); color: var(--token-text-secondary);
+    }
+    .user-bar a, .user-bar button {
+      background: none; border: none; padding: 0; font: inherit; cursor: pointer;
+      color: var(--token-action-primary); text-decoration: none;
+    }
+    .user-bar a:hover, .user-bar button:hover { text-decoration: underline; }
+
     /* ── Status states ── */
     .status-loading {
       display: flex; align-items: center; justify-content: center; gap: var(--space-12);
@@ -612,6 +623,14 @@
 
 <body>
 <div class="page" role="main">
+
+  <!-- Signed-in user -->
+  <nav class="user-bar" aria-label="Account">
+    <span id="userName"></span>
+    <a id="adminLink" href="/admin" class="hidden">Admin</a>
+    <a href="/account">Account</a>
+    <button type="button" id="signOutBtn">Sign out</button>
+  </nav>
 
   <!-- Page header -->
   <header style="text-align:center; padding: var(--space-8) 0 var(--space-4);">
@@ -1116,6 +1135,14 @@
 </div><!-- /page -->
 
 <script>
+  // Session ended (expired, or an admin deactivated the account): go back to sign-in.
+  const _nativeFetch = window.fetch.bind(window);
+  window.fetch = async (...args) => {
+    const res = await _nativeFetch(...args);
+    if (res.status === 401) window.location.href = '/login';
+    return res;
+  };
+
   // ── State ──────────────────────────────────────────────────────────────────
   let allProviders = [];
   let activeProviders = new Set();
@@ -2052,6 +2079,18 @@
 
   // ── Boot ───────────────────────────────────────────────────────────────────
   loadProviders();
+
+  (async () => {
+    try {
+      const { user } = await (await fetch('/api/auth/me')).json();
+      document.getElementById('userName').textContent = user.name;
+      document.getElementById('adminLink').classList.toggle('hidden', user.role !== 'admin');
+    } catch { /* the 401 handler above redirects if the session is gone */ }
+  })();
+  document.getElementById('signOutBtn').addEventListener('click', async () => {
+    await _nativeFetch('/api/auth/logout', { method: 'POST' });
+    window.location.href = '/login';
+  });
 </script>
 </body>
 </html>

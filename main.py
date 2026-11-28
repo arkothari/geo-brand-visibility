@@ -1,15 +1,22 @@
 import os
+import secrets
 import sys
+from contextlib import asynccontextmanager
+from urllib.parse import urlparse
 
 import uvicorn
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.orm import Session
+from starlette.middleware.sessions import SessionMiddleware
 
 load_dotenv()
 
+import usage
+from auth import active_user, bootstrap_admin, user_from_session
+from db import SessionLocal, get_db, init_db
 from models import (
     ClarifyRequest, ClarifyResponse,
     EvaluationRequest, EvaluationResponse,
@@ -17,24 +24,68 @@ from models import (
     WatchlistRequest, WatchlistResponse,
     OpportunityRequest, OpportunityResponse,
 )
+from orm import User
+from routers import admin as admin_router
+from routers import auth as auth_router
 from services.llm_service import LLMService
 from services.evaluator import BrandEvaluator
 from services.providers import ClaudeProvider, OpenAIProvider, GeminiProvider, PerplexityProvider
 
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_db()
+    with SessionLocal() as db:
+        bootstrap_admin(db)
+    yield
+
+
+# The auto-generated /docs and /openapi.json would be reachable without signing in.
 app = FastAPI(
     title="GEO Visibility",
     description="Measure your brand's visibility across AI models",
     version="2.0.0",
+    lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
+
+# ── Sessions ────────────────────────────────────────────────────────────────
+SESSION_HTTPS_ONLY = os.getenv("SESSION_HTTPS_ONLY", "0") == "1"
+SESSION_HOURS = int(os.getenv("SESSION_HOURS", "12"))
+SECRET_KEY = os.getenv("SECRET_KEY", "")
+if not SECRET_KEY:
+    if SESSION_HTTPS_ONLY:
+        raise RuntimeError("SECRET_KEY must be set when SESSION_HTTPS_ONLY=1 (it signs the login cookie).")
+    SECRET_KEY = secrets.token_urlsafe(32)
+    print("WARNING: SECRET_KEY is not set; using a temporary key, so everyone is signed out "
+          "whenever the server restarts. Set SECRET_KEY in .env.", file=sys.stderr)
 
 app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    SessionMiddleware,
+    secret_key=SECRET_KEY,
+    session_cookie="geo_session",
+    max_age=SESSION_HOURS * 3600,
+    same_site="lax",
+    https_only=SESSION_HTTPS_ONLY,
 )
 
+
+@app.middleware("http")
+async def same_origin_only(request: Request, call_next):
+    """Reject state-changing requests that a different website triggered from a signed-in browser."""
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        origin = request.headers.get("origin")
+        if origin and urlparse(origin).netloc != request.headers.get("host"):
+            return JSONResponse({"detail": "Cross-origin request blocked"}, status_code=403)
+    return await call_next(request)
+
+
+app.include_router(auth_router.router)
+app.include_router(admin_router.router)
+
+# ── AI services ─────────────────────────────────────────────────────────────
 anthropic_key = os.getenv("ANTHROPIC_API_KEY", "")
 if not anthropic_key:
     print("WARNING: ANTHROPIC_API_KEY is not set — required for analysis.", file=sys.stderr)
@@ -51,112 +102,149 @@ evaluator = BrandEvaluator(llm_service=llm_service, providers=all_providers)
 
 _provider_map = {p.name: p for p in all_providers}
 
+# Only public assets live in /static; the app's own pages are served through the guarded routes below.
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
+NO_STORE = {"Cache-Control": "no-store"}  # so Back after signing out doesn't show a cached page
 
+
+# ── Pages ───────────────────────────────────────────────────────────────────
 @app.get("/", include_in_schema=False)
-async def root():
-    return FileResponse("static/index.html")
+def app_page(request: Request, db: Session = Depends(get_db)):
+    user = user_from_session(request, db)
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    if user.must_change_password:
+        return RedirectResponse("/account", status_code=303)
+    return FileResponse("pages/index.html", headers=NO_STORE)
 
 
+@app.get("/login", include_in_schema=False)
+def login_page(request: Request, db: Session = Depends(get_db)):
+    user = user_from_session(request, db)
+    if user is not None:
+        return RedirectResponse("/account" if user.must_change_password else "/", status_code=303)
+    return FileResponse("pages/login.html", headers=NO_STORE)
+
+
+@app.get("/account", include_in_schema=False)
+def account_page(request: Request, db: Session = Depends(get_db)):
+    if user_from_session(request, db) is None:
+        return RedirectResponse("/login", status_code=303)
+    return FileResponse("pages/account.html", headers=NO_STORE)
+
+
+@app.get("/admin", include_in_schema=False)
+def admin_page(request: Request, db: Session = Depends(get_db)):
+    user = user_from_session(request, db)
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    if user.must_change_password:
+        return RedirectResponse("/account", status_code=303)
+    if user.role != "admin":
+        return RedirectResponse("/", status_code=303)
+    return FileResponse("pages/admin.html", headers=NO_STORE)
+
+
+# ── API ─────────────────────────────────────────────────────────────────────
 @app.get("/api/health")
 async def health():
-    return {
-        "status": "ok",
-        "version": "2.0.0",
-        "providers": [
-            {"name": p.name, "label": p.label, "color": p.color, "configured": p.is_configured}
-            for p in all_providers
-        ],
-    }
+    return {"status": "ok", "version": "2.0.0"}
 
 
 @app.get("/api/providers")
-async def get_providers():
+async def get_providers(_: User = Depends(active_user)):
     return [
         {"name": p.name, "label": p.label, "color": p.color, "configured": p.is_configured}
         for p in all_providers
     ]
 
 
+def _select_providers(names):
+    selected = [
+        _provider_map[name]
+        for name in names
+        if name in _provider_map and _provider_map[name].is_configured
+    ]
+    if not selected:
+        raise HTTPException(status_code=400, detail="None of the requested providers are configured.")
+    return selected
+
+
 @app.post("/api/clarify", response_model=ClarifyResponse)
-async def clarify_query(request: ClarifyRequest):
+async def clarify_query(request: ClarifyRequest, user: User = Depends(active_user)):
     if not anthropic_key:
         raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY not configured.")
     try:
-        questions = await llm_service.generate_clarifying_questions(request.query, request.locale)
+        async with usage.track(user, "clarify", usage.estimate_calls("clarify"),
+                               query=usage.clip(request.query), locale=request.locale):
+            questions = await llm_service.generate_clarifying_questions(request.query, request.locale)
         return {"questions": questions}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.post("/api/evaluate", response_model=EvaluationResponse)
-async def evaluate_brand(request: EvaluationRequest):
+async def evaluate_brand(request: EvaluationRequest, user: User = Depends(active_user)):
     if not anthropic_key:
         raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY not configured.")
 
-    selected = [
-        _provider_map[name]
-        for name in request.providers
-        if name in _provider_map and _provider_map[name].is_configured
-    ]
-    if not selected:
-        raise HTTPException(status_code=400, detail="None of the requested providers are configured.")
+    selected = _select_providers(request.providers)
 
     try:
-        result = await evaluator.evaluate(
-            query=request.query,
-            brand=request.brand,
-            num_samples=request.num_samples,
-            providers=selected,
-            locale=request.locale,
-            details=[d.model_dump() for d in request.details],
-        )
+        async with usage.track(
+            user, "evaluate", usage.estimate_calls("evaluate", len(selected), request.num_samples),
+            brand=request.brand, query=usage.clip(request.query), locale=request.locale,
+            providers=[p.name for p in selected], samples=request.num_samples,
+            clarifying_answers=len(request.details),
+        ):
+            result = await evaluator.evaluate(
+                query=request.query,
+                brand=request.brand,
+                num_samples=request.num_samples,
+                providers=selected,
+                locale=request.locale,
+                details=[d.model_dump() for d in request.details],
+            )
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.post("/api/simulate", response_model=SimulationResult)
-async def simulate_impact(request: SimulationRequest):
+async def simulate_impact(request: SimulationRequest, user: User = Depends(active_user)):
     if not anthropic_key:
         raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY not configured.")
 
-    selected = [
-        _provider_map[name]
-        for name in request.providers
-        if name in _provider_map and _provider_map[name].is_configured
-    ]
-    if not selected:
-        raise HTTPException(status_code=400, detail="None of the requested providers are configured.")
+    selected = _select_providers(request.providers)
 
     try:
-        result = await evaluator.simulate(
-            query=request.query,
-            brand=request.brand,
-            change_description=request.change_description,
-            num_samples=request.num_samples,
-            providers=selected,
-            locale=request.locale,
-            details=[d.model_dump() for d in request.details],
-        )
+        async with usage.track(
+            user, "simulate", usage.estimate_calls("simulate", len(selected), request.num_samples),
+            brand=request.brand, query=usage.clip(request.query), locale=request.locale,
+            providers=[p.name for p in selected], samples=request.num_samples,
+            change=usage.clip(request.change_description),
+        ):
+            result = await evaluator.simulate(
+                query=request.query,
+                brand=request.brand,
+                change_description=request.change_description,
+                num_samples=request.num_samples,
+                providers=selected,
+                locale=request.locale,
+                details=[d.model_dump() for d in request.details],
+            )
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.post("/api/watchlist", response_model=WatchlistResponse)
-async def competitor_watchlist(request: WatchlistRequest):
+async def competitor_watchlist(request: WatchlistRequest, user: User = Depends(active_user)):
     if not anthropic_key:
         raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY not configured.")
 
-    selected = [
-        _provider_map[name]
-        for name in request.providers
-        if name in _provider_map and _provider_map[name].is_configured
-    ]
-    if not selected:
-        raise HTTPException(status_code=400, detail="None of the requested providers are configured.")
+    selected = _select_providers(request.providers)
 
     clean = [c.strip() for c in request.competitors if c.strip()]
     if not clean:
@@ -165,32 +253,41 @@ async def competitor_watchlist(request: WatchlistRequest):
         raise HTTPException(status_code=400, detail="Maximum 5 competitors allowed.")
 
     try:
-        result = await evaluator.watchlist(
-            query=request.query,
-            brand=request.brand,
-            competitors=clean,
-            num_samples=request.num_samples,
-            providers=selected,
-            locale=request.locale,
-            details=[d.model_dump() for d in request.details],
-        )
+        async with usage.track(
+            user, "watchlist", usage.estimate_calls("watchlist", len(selected), request.num_samples, len(clean)),
+            brand=request.brand, query=usage.clip(request.query), locale=request.locale,
+            providers=[p.name for p in selected], samples=request.num_samples, competitors=clean,
+        ):
+            result = await evaluator.watchlist(
+                query=request.query,
+                brand=request.brand,
+                competitors=clean,
+                num_samples=request.num_samples,
+                providers=selected,
+                locale=request.locale,
+                details=[d.model_dump() for d in request.details],
+            )
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.post("/api/opportunity", response_model=OpportunityResponse)
-async def opportunity_map(request: OpportunityRequest):
+async def opportunity_map(request: OpportunityRequest, user: User = Depends(active_user)):
     if not anthropic_key:
         raise HTTPException(status_code=503, detail="ANTHROPIC_API_KEY not configured.")
     try:
-        result = await evaluator.opportunity_map(
-            query=request.query,
-            brand=request.brand,
-            known_competitors=[c.strip()[:60] for c in request.known_competitors if c.strip()],
-            locale=request.locale,
-            details=[d.model_dump() for d in request.details],
-        )
+        async with usage.track(
+            user, "opportunity", usage.estimate_calls("opportunity"),
+            brand=request.brand, query=usage.clip(request.query), locale=request.locale,
+        ):
+            result = await evaluator.opportunity_map(
+                query=request.query,
+                brand=request.brand,
+                known_competitors=[c.strip()[:60] for c in request.known_competitors if c.strip()],
+                locale=request.locale,
+                details=[d.model_dump() for d in request.details],
+            )
         return result
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))

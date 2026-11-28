@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Account · GEO brand evaluator</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/theme.css" />
+</head>
+<body>
+<main class="page narrow" style="padding-top: var(--space-32);">
+  <header style="text-align:center;">
+    <h1 class="title"><span class="accent">GEO</span> brand evaluator</h1>
+    <p class="subtitle" id="who">&nbsp;</p>
+  </header>
+
+  <section class="surface" style="padding: var(--space-32);" aria-label="Change password">
+    <form id="pwForm" novalidate style="display:flex; flex-direction:column; gap: var(--space-20);">
+      <h2 class="section-label" style="margin-bottom:0;">Change password</h2>
+
+      <div id="forced" class="alert-info hidden" role="status">
+        You're signing in with a temporary password. Choose your own to continue.
+      </div>
+      <div id="error" class="alert-error hidden" role="alert"></div>
+
+      <input type="text" name="username" id="username" autocomplete="username" class="hidden" tabindex="-1" aria-hidden="true" />
+
+      <div class="field-group">
+        <label class="field-label" for="current">Current password</label>
+        <input id="current" type="password" class="field-input" autocomplete="current-password" required />
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="next">New password</label>
+        <input id="next" type="password" class="field-input" autocomplete="new-password" required />
+        <p class="hint">At least 10 characters.</p>
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="confirm">Confirm new password</label>
+        <input id="confirm" type="password" class="field-input" autocomplete="new-password" required />
+      </div>
+
+      <button type="submit" id="submitBtn" class="btn-primary">
+        <span id="btnText">Update password</span>
+        <span id="btnSpinner" class="spinner hidden" aria-hidden="true"></span>
+      </button>
+    </form>
+  </section>
+
+  <p class="hint" style="text-align:center;">
+    <a id="backLink" href="/">Back to the app</a> ·
+    <button type="button" id="signOut" class="linklike hint">Sign out</button>
+  </p>
+</main>
+
+<script>
+  const errorEl = document.getElementById('error');
+  let forced = false;
+
+  async function load() {
+    const res = await fetch('/api/auth/me');
+    if (res.status === 401) { window.location.href = '/login'; return; }
+    const { user } = await res.json();
+    forced = user.must_change_password;
+    document.getElementById('who').textContent = `Signed in as ${user.name} (${user.email})`;
+    document.getElementById('username').value = user.email;
+    document.getElementById('forced').classList.toggle('hidden', !forced);
+    // No way back into the app until the temporary password is replaced.
+    document.getElementById('backLink').classList.toggle('hidden', forced);
+  }
+
+  function showError(msg) { errorEl.textContent = msg; errorEl.classList.remove('hidden'); }
+
+  document.getElementById('pwForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    errorEl.classList.add('hidden');
+    const current = document.getElementById('current').value;
+    const next = document.getElementById('next').value;
+    if (next !== document.getElementById('confirm').value) return showError('The new passwords don\'t match.');
+    if (next.length < 10) return showError('Password must be at least 10 characters.');
+
+    const btn = document.getElementById('submitBtn');
+    btn.disabled = true;
+    document.getElementById('btnText').textContent = 'Updating…';
+    document.getElementById('btnSpinner').classList.remove('hidden');
+    try {
+      const res = await fetch('/api/auth/change-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ current_password: current, new_password: next }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) { window.location.href = '/login'; return; }
+      if (!res.ok) throw new Error(data.detail || 'Could not update the password.');
+      window.location.href = '/';
+    } catch (err) {
+      showError(err.message);
+      btn.disabled = false;
+      document.getElementById('btnText').textContent = 'Update password';
+      document.getElementById('btnSpinner').classList.add('hidden');
+    }
+  });
+
+  document.getElementById('signOut').addEventListener('click', async () => {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    window.location.href = '/login';
+  });
+
+  load();
+</script>
+</body>
+</html>

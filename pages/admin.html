@@ -1,0 +1,479 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin · GEO brand evaluator</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/theme.css" />
+  <style>
+    /* Chart roles. Series colours come from the validated categorical palette (slots 1 and 2). */
+    .viz {
+      --surface-1: #ffffff;
+      --grid: #e2e8f0;
+      --series-1: #2a78d6;   /* evaluations */
+      --series-2: #eb6834;   /* follow-on analyses */
+    }
+
+    .tabs { display: flex; gap: var(--space-4); border-bottom: 1px solid var(--token-border-default); }
+    .tab {
+      background: none; border: none; border-bottom: 2px solid transparent; margin-bottom: -1px;
+      padding: var(--space-12) var(--space-16); font: inherit; font-size: var(--type-label-2-size);
+      font-weight: 600; color: var(--token-text-secondary); cursor: pointer;
+    }
+    .tab[aria-selected="true"] { color: var(--token-action-primary); border-bottom-color: var(--token-action-primary); }
+
+    .panel-pad { padding: var(--space-24); }
+    .add-grid { display: grid; grid-template-columns: 1.2fr 1.6fr 0.8fr auto; gap: var(--space-12); align-items: end; }
+    .add-grid .btn-primary { width: auto; }
+
+    table { width: 100%; border-collapse: collapse; font-size: var(--type-label-2-size); }
+    th { text-align: left; font-size: var(--type-caption-size); font-weight: 600; color: var(--token-text-muted);
+         padding: var(--space-8) var(--space-12); border-bottom: 1px solid var(--token-border-default); white-space: nowrap; }
+    td { padding: var(--space-12); border-bottom: 1px solid var(--token-border-default); vertical-align: middle; }
+    tr:last-child td { border-bottom: none; }
+    th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
+    .who-name { font-weight: 600; color: var(--token-text-primary); }
+    .who-email { color: var(--token-text-secondary); font-size: var(--type-caption-size); }
+    .actions { display: flex; gap: var(--space-6); flex-wrap: wrap; justify-content: flex-end; }
+    .table-scroll { overflow-x: auto; }
+    .dim { opacity: 0.55; }
+
+    .creds {
+      padding: var(--space-16); border-radius: var(--radius-md);
+      background: var(--token-feedback-success-subtle); border: 1px solid #bbf7d0;
+      display: flex; flex-direction: column; gap: var(--space-8); font-size: var(--type-label-2-size);
+    }
+    .creds code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1rem; font-weight: 600;
+      padding: var(--space-4) var(--space-8); background: #fff; border: 1px solid #bbf7d0; border-radius: var(--radius-sm);
+      user-select: all;
+    }
+    .creds-row { display: flex; align-items: center; gap: var(--space-8); flex-wrap: wrap; }
+
+    .kpis { display: grid; grid-template-columns: repeat(5, 1fr); gap: var(--space-12); }
+    .kpi { padding: var(--space-16) var(--space-20); }
+    .kpi-label { font-size: var(--type-caption-size); font-weight: 600; letter-spacing: 0.04em; color: var(--token-text-muted); margin-bottom: var(--space-6); }
+    .kpi-value { font-size: 1.75rem; font-weight: 700; line-height: 1.1; font-variant-numeric: proportional-nums; }
+
+    .viz-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-16); flex-wrap: wrap; margin-bottom: var(--space-16); }
+    .viz-title { font-size: var(--type-label-1-size); font-weight: 600; }
+    .legend { display: flex; gap: var(--space-16); flex-wrap: wrap; font-size: var(--type-label-2-size); color: var(--token-text-secondary); }
+    .legend-item { display: inline-flex; align-items: center; gap: var(--space-6); }
+    .swatch { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
+
+    .chart { position: relative; }
+    .plot { position: relative; height: 180px; margin: 10px 0 0 40px; }
+    .gridline { position: absolute; left: 0; right: 0; height: 0; border-top: 1px solid var(--grid); }
+    .gridlabel { position: absolute; left: -40px; width: 32px; text-align: right; transform: translateY(-50%);
+                 font-size: var(--type-caption-size); color: var(--token-text-muted); font-variant-numeric: tabular-nums; }
+    .cols { position: absolute; inset: 0; display: flex; }
+    .col { flex: 1; min-width: 0; height: 100%; display: flex; align-items: flex-end; justify-content: center; cursor: default; }
+    .col:hover, .col:focus-visible { background: rgba(99,102,241,0.06); outline: none; }
+    .stack { width: min(24px, 70%); height: 100%; display: flex; flex-direction: column-reverse; justify-content: flex-start; }
+    .seg { flex: 0 0 auto; min-height: 2px; }
+    .seg.s1 { background: var(--series-1); }
+    .seg.s2 { background: var(--series-2); }
+    .seg.gap { margin-bottom: 2px; }                 /* 2px surface gap between stacked segments */
+    .seg.top { border-radius: 4px 4px 0 0; }          /* rounded data end, square at the baseline */
+    .xaxis { position: relative; height: 20px; margin-left: 40px; margin-top: var(--space-6); }
+    .xlabel { position: absolute; transform: translateX(-50%); font-size: var(--type-caption-size); color: var(--token-text-muted); white-space: nowrap; }
+    .tip {
+      position: absolute; z-index: 5; pointer-events: none; padding: var(--space-8) var(--space-12);
+      background: #fff; border: 1px solid var(--token-border-strong); border-radius: var(--radius-md);
+      box-shadow: 0 4px 12px rgba(15,23,42,0.12); font-size: var(--type-label-2-size); white-space: nowrap; transform: translate(-50%, -100%);
+    }
+    .tip-date { font-weight: 600; margin-bottom: var(--space-4); }
+    .tip-row { display: flex; align-items: center; gap: var(--space-6); color: var(--token-text-secondary); }
+    .tip-row b { margin-left: auto; padding-left: var(--space-16); color: var(--token-text-primary); font-variant-numeric: tabular-nums; }
+    details.table-view { margin-top: var(--space-16); }
+    details.table-view summary { cursor: pointer; font-size: var(--type-label-2-size); color: var(--token-action-primary); }
+    details.table-view .table-scroll { max-height: 240px; overflow-y: auto; margin-top: var(--space-8); }
+    .empty { padding: var(--space-32) 0; text-align: center; color: var(--token-text-muted); font-size: var(--type-body-size); }
+    .features { font-size: var(--type-label-2-size); color: var(--token-text-secondary); display: flex; gap: var(--space-16); flex-wrap: wrap; }
+    .features b { color: var(--token-text-primary); font-variant-numeric: tabular-nums; }
+
+    @media (max-width: 720px) {
+      .add-grid { grid-template-columns: 1fr; }
+      .add-grid .btn-primary { width: 100%; }
+      .kpis { grid-template-columns: repeat(2, 1fr); }
+    }
+  </style>
+</head>
+<body>
+<main class="page">
+
+  <div class="topbar">
+    <h1 class="title" style="font-size:1.5rem;"><span class="accent">GEO</span> admin</h1>
+    <div class="topbar-links">
+      <span id="who"></span>
+      <a href="/">Back to the app</a>
+      <a href="/account">Account</a>
+      <button type="button" id="signOut" class="linklike">Sign out</button>
+    </div>
+  </div>
+
+  <div class="tabs" role="tablist" aria-label="Admin sections">
+    <button class="tab" role="tab" id="tabUsers" aria-selected="true" aria-controls="usersPanel">Users</button>
+    <button class="tab" role="tab" id="tabUsage" aria-selected="false" aria-controls="usagePanel">Usage</button>
+  </div>
+
+  <!-- ───────── Users ───────── -->
+  <section id="usersPanel" role="tabpanel" aria-labelledby="tabUsers" style="display:flex; flex-direction:column; gap: var(--space-20);">
+
+    <div class="surface panel-pad">
+      <h2 class="section-label">Add a user</h2>
+      <form id="addForm" class="add-grid" novalidate>
+        <div class="field-group">
+          <label class="field-label" for="newName">Name</label>
+          <input id="newName" class="field-input" maxlength="120" autocomplete="off" placeholder="Jane Smith" required />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="newEmail">Email</label>
+          <input id="newEmail" type="email" class="field-input" maxlength="254" autocomplete="off" placeholder="jane@company.com" required />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="newRole">Role</label>
+          <select id="newRole" class="field-select">
+            <option value="user">User</option>
+            <option value="admin">Admin</option>
+          </select>
+        </div>
+        <button type="submit" id="addBtn" class="btn-primary">Add user</button>
+      </form>
+      <p class="hint" style="margin-top: var(--space-12);">A temporary password is generated. The user must choose their own at first sign-in.</p>
+      <div id="addError" class="alert-error hidden" role="alert" style="margin-top: var(--space-12);"></div>
+    </div>
+
+    <div id="creds" class="creds hidden" role="status">
+      <strong id="credsTitle"></strong>
+      <div class="creds-row">
+        <code id="credsPw"></code>
+        <button type="button" id="copyPw" class="btn-small">Copy</button>
+        <button type="button" id="dismissCreds" class="btn-small">Dismiss</button>
+      </div>
+      <span class="hint" style="color:#166534;">Shown once. Share it securely; it can't be viewed again, only reset.</span>
+    </div>
+
+    <div class="surface">
+      <div class="panel-pad" style="padding-bottom: var(--space-8);"><h2 class="section-label" style="margin:0;">Users</h2></div>
+      <div id="usersError" class="alert-error hidden" role="alert" style="margin: 0 var(--space-24) var(--space-12);"></div>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th>User</th><th>Role</th><th>Status</th><th>Last sign-in</th><th class="num">Actions</th></tr></thead>
+          <tbody id="usersBody"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ───────── Usage ───────── -->
+  <section id="usagePanel" class="hidden" role="tabpanel" aria-labelledby="tabUsage" style="display:flex; flex-direction:column; gap: var(--space-20);">
+
+    <div class="topbar">
+      <div class="field-group" style="width: 180px;">
+        <label class="field-label" for="period">Period</label>
+        <select id="period" class="field-select">
+          <option value="7">Last 7 days</option>
+          <option value="30" selected>Last 30 days</option>
+          <option value="90">Last 90 days</option>
+        </select>
+      </div>
+      <p class="hint" style="max-width: 36rem;">
+        AI calls are an estimate from each request's size, not billing data. Days are in UTC.
+      </p>
+    </div>
+
+    <div id="usageError" class="alert-error hidden" role="alert"></div>
+
+    <div class="kpis" id="kpis"></div>
+
+    <div class="surface panel-pad viz">
+      <div class="viz-head">
+        <h2 class="viz-title" id="chartTitle">Activity by day</h2>
+        <div class="legend" aria-label="Legend">
+          <span class="legend-item"><span class="swatch" style="background:var(--series-1)"></span>Evaluations</span>
+          <span class="legend-item"><span class="swatch" style="background:var(--series-2)"></span>Follow-on analyses</span>
+        </div>
+      </div>
+      <div id="chartMount"></div>
+      <details class="table-view">
+        <summary>View as table</summary>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th>Date (UTC)</th><th class="num">Evaluations</th><th class="num">Follow-on analyses</th></tr></thead>
+            <tbody id="dayTable"></tbody>
+          </table>
+        </div>
+      </details>
+    </div>
+
+    <div class="surface">
+      <div class="panel-pad" style="padding-bottom: var(--space-8);">
+        <h2 class="section-label" style="margin-bottom: var(--space-8);">By user</h2>
+        <div class="features" id="features"></div>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>User</th><th class="num">Evaluations</th><th class="num">Follow-ons</th>
+              <th class="num">Est. AI calls</th><th class="num">Errors</th><th class="num">Sign-ins</th><th>Last active</th>
+            </tr>
+          </thead>
+          <tbody id="userUsage"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+  // ── helpers ────────────────────────────────────────────────────────────────
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+  const fmt = n => Number(n || 0).toLocaleString();
+  const when = iso => iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '—';
+  const day = key => new Date(key + 'T00:00:00Z').toLocaleDateString([], { day: 'numeric', month: 'short', timeZone: 'UTC' });
+
+  async function api(path, opts = {}) {
+    const res = await fetch(path, {
+      ...opts,
+      headers: opts.body ? { 'Content-Type': 'application/json' } : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401) { window.location.href = '/login'; throw new Error('Signed out'); }
+    if (res.status === 403) {
+      window.location.href = data.detail === 'password_change_required' ? '/account' : '/';
+      throw new Error('Not allowed');
+    }
+    if (!res.ok) throw new Error(data.detail || `Request failed (${res.status})`);
+    return data;
+  }
+
+  function showError(id, msg) { const el = $(id); el.textContent = msg; el.classList.remove('hidden'); }
+  function clearError(id) { $(id).classList.add('hidden'); }
+
+  let me = null;
+
+  // ── tabs ───────────────────────────────────────────────────────────────────
+  function selectTab(name) {
+    const users = name === 'users';
+    $('usersPanel').classList.toggle('hidden', !users);
+    $('usagePanel').classList.toggle('hidden', users);
+    $('tabUsers').setAttribute('aria-selected', String(users));
+    $('tabUsage').setAttribute('aria-selected', String(!users));
+    if (!users) loadUsage();
+  }
+  $('tabUsers').addEventListener('click', () => selectTab('users'));
+  $('tabUsage').addEventListener('click', () => selectTab('usage'));
+
+  // ── users ──────────────────────────────────────────────────────────────────
+  function showCreds(user, password, verb) {
+    $('credsTitle').textContent = `${verb} for ${user.name} (${user.email})`;
+    $('credsPw').textContent = password;
+    $('creds').classList.remove('hidden');
+    $('creds').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }
+
+  function statusBadge(u) {
+    if (!u.is_active) return '<span class="badge badge-danger">Deactivated</span>';
+    if (u.must_change_password) return '<span class="badge badge-warn">Password change pending</span>';
+    return '<span class="badge badge-success">Active</span>';
+  }
+
+  async function loadUsers() {
+    clearError('usersError');
+    try {
+      const { users } = await api('/api/admin/users');
+      $('usersBody').innerHTML = users.map(u => {
+        const self = u.id === me.id;
+        const off = self ? 'disabled title="You can\'t change your own role or access"' : '';
+        return `
+        <tr class="${u.is_active ? '' : 'dim'}">
+          <td><div class="who-name">${esc(u.name)}${self ? ' <span class="badge badge-neutral">You</span>' : ''}</div><div class="who-email">${esc(u.email)}</div></td>
+          <td><span class="badge ${u.role === 'admin' ? 'badge-accent' : 'badge-neutral'}">${u.role === 'admin' ? 'Admin' : 'User'}</span></td>
+          <td>${statusBadge(u)}</td>
+          <td>${esc(when(u.last_login_at))}</td>
+          <td class="num"><div class="actions">
+            <button class="btn-small" data-action="role" data-id="${u.id}" data-role="${u.role === 'admin' ? 'user' : 'admin'}" ${off}>${u.role === 'admin' ? 'Make user' : 'Make admin'}</button>
+            <button class="btn-small" data-action="reset" data-id="${u.id}" ${self ? 'disabled title="Change your own password from Account"' : ''}>Reset password</button>
+            <button class="btn-small ${u.is_active ? 'danger' : ''}" data-action="active" data-id="${u.id}" data-active="${u.is_active ? 'false' : 'true'}" ${off}>${u.is_active ? 'Deactivate' : 'Reactivate'}</button>
+          </div></td>
+        </tr>`;
+      }).join('') || '<tr><td colspan="5" class="empty">No users yet.</td></tr>';
+      window.__users = Object.fromEntries(users.map(u => [u.id, u]));
+    } catch (e) { showError('usersError', e.message); }
+  }
+
+  $('usersBody').addEventListener('click', async e => {
+    const btn = e.target.closest('button[data-action]');
+    if (!btn || btn.disabled) return;
+    const id = Number(btn.dataset.id);
+    const u = window.__users[id];
+    clearError('usersError');
+    try {
+      if (btn.dataset.action === 'reset') {
+        if (!confirm(`Reset the password for ${u.name}? They will be signed out and given a new temporary password.`)) return;
+        const data = await api(`/api/admin/users/${id}/reset-password`, { method: 'POST' });
+        showCreds(data.user, data.temporary_password, 'New temporary password');
+      } else if (btn.dataset.action === 'active') {
+        const activate = btn.dataset.active === 'true';
+        if (!activate && !confirm(`Deactivate ${u.name}? They are signed out immediately and can't sign in again until reactivated.`)) return;
+        await api(`/api/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify({ is_active: activate }) });
+      } else if (btn.dataset.action === 'role') {
+        const role = btn.dataset.role;
+        if (!confirm(`Make ${u.name} ${role === 'admin' ? 'an admin' : 'a regular user'}?`)) return;
+        await api(`/api/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify({ role }) });
+      }
+      await loadUsers();
+    } catch (err) { showError('usersError', err.message); }
+  });
+
+  $('addForm').addEventListener('submit', async e => {
+    e.preventDefault();
+    clearError('addError');
+    const name = $('newName').value.trim();
+    const email = $('newEmail').value.trim();
+    if (!name || !email) return showError('addError', 'Enter a name and an email address.');
+    $('addBtn').disabled = true;
+    try {
+      const data = await api('/api/admin/users', {
+        method: 'POST', body: JSON.stringify({ name, email, role: $('newRole').value }),
+      });
+      $('addForm').reset();
+      showCreds(data.user, data.temporary_password, 'Temporary password');
+      await loadUsers();
+    } catch (err) { showError('addError', err.message); }
+    finally { $('addBtn').disabled = false; }
+  });
+
+  $('copyPw').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText($('credsPw').textContent); $('copyPw').textContent = 'Copied'; }
+    catch { $('copyPw').textContent = 'Press ⌘/Ctrl+C'; }
+    setTimeout(() => { $('copyPw').textContent = 'Copy'; }, 1800);
+  });
+  $('dismissCreds').addEventListener('click', () => { $('creds').classList.add('hidden'); $('credsPw').textContent = ''; });
+
+  // ── usage ──────────────────────────────────────────────────────────────────
+  const FEATURE_LABELS = { clarify: 'Clarifying questions', evaluate: 'Evaluations', simulate: 'Simulations', watchlist: 'Watchlists', opportunity: 'Opportunity maps' };
+
+  async function loadUsage() {
+    clearError('usageError');
+    try {
+      renderUsage(await api(`/api/admin/usage?days=${$('period').value}`));
+    } catch (e) { showError('usageError', e.message); }
+  }
+  $('period').addEventListener('change', loadUsage);
+
+  function renderUsage(r) {
+    const t = r.totals;
+    $('kpis').innerHTML = [
+      ['Evaluations', t.evaluations], ['Follow-on analyses', t.follow_ons], ['Active users', t.active_users],
+      ['Est. AI calls', t.est_model_calls], ['Errors', t.errors],
+    ].map(([label, v]) => `<div class="surface kpi"><p class="kpi-label">${esc(label)}</p><p class="kpi-value">${fmt(v)}</p></div>`).join('');
+
+    $('chartTitle').textContent = `Activity by day, last ${r.days} days`;
+    renderChart(r.by_day);
+
+    $('dayTable').innerHTML = r.by_day.filter(d => d.evaluations || d.follow_ons).map(d =>
+      `<tr><td>${esc(day(d.date))}</td><td class="num">${fmt(d.evaluations)}</td><td class="num">${fmt(d.follow_ons)}</td></tr>`
+    ).join('') || '<tr><td colspan="3" class="empty">No activity in this period.</td></tr>';
+
+    $('features').innerHTML = Object.entries(FEATURE_LABELS)
+      .map(([k, label]) => `<span>${esc(label)} <b>${fmt(r.by_feature[k] || 0)}</b></span>`).join('');
+
+    $('userUsage').innerHTML = r.by_user.map(u => `
+      <tr class="${u.is_active ? '' : 'dim'}">
+        <td><div class="who-name">${esc(u.name)}</div><div class="who-email">${esc(u.email)}${u.is_active ? '' : ' · deactivated'}</div></td>
+        <td class="num">${fmt(u.evaluations)}</td><td class="num">${fmt(u.follow_ons)}</td>
+        <td class="num">${fmt(u.est_model_calls)}</td><td class="num">${fmt(u.errors)}</td><td class="num">${fmt(u.logins)}</td>
+        <td>${esc(when(u.last_active))}</td>
+      </tr>`).join('') || '<tr><td colspan="7" class="empty">No users.</td></tr>';
+  }
+
+  // Smallest "round" axis maximum at or above v that is an even whole number,
+  // so the midpoint gridline is a whole number too (e.g. 26 -> 30 with ticks 0 / 15 / 30).
+  function niceMax(v) {
+    if (v <= 4) return 4;
+    const pow = 10 ** Math.floor(Math.log10(v));
+    for (const step of [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) {
+      const m = step * pow;
+      if (m >= v && Number.isInteger(m) && m % 2 === 0) return m;
+    }
+    return 10 * pow;
+  }
+
+  function renderChart(days) {
+    const mount = $('chartMount');
+    const peak = Math.max(0, ...days.map(d => d.evaluations + d.follow_ons));
+    if (peak === 0) { mount.innerHTML = '<div class="empty">No activity in this period yet.</div>'; return; }
+
+    const max = niceMax(peak);
+    const ticks = [0, max / 2, max].filter(Number.isInteger);
+    const grid = ticks.map(v => {
+      const pct = (v / max) * 100;
+      return `<div class="gridline" style="bottom:${pct}%"></div><span class="gridlabel" style="bottom:${pct}%">${fmt(v)}</span>`;
+    }).join('');
+
+    const cols = days.map((d, i) => {
+      const total = d.evaluations + d.follow_ons;
+      const radius = days.length > 45 ? 'style="border-radius:2px 2px 0 0"' : '';
+      const evalSeg = d.evaluations
+        ? `<div class="seg s1 ${d.follow_ons ? 'gap' : 'top'}" style="height:${(d.evaluations / max) * 100}%" ${d.follow_ons ? '' : radius}></div>` : '';
+      const folSeg = d.follow_ons
+        ? `<div class="seg s2 top" style="height:${(d.follow_ons / max) * 100}%" ${radius}></div>` : '';
+      const label = `${day(d.date)}: ${d.evaluations} evaluations, ${d.follow_ons} follow-on analyses`;
+      return `<div class="col" tabindex="0" data-i="${i}" aria-label="${esc(label)}"><div class="stack">${evalSeg}${folSeg}</div></div>`;
+    }).join('');
+
+    const every = Math.ceil(days.length / 6);
+    const xl = days.map((d, i) => (i % every === 0 || i === days.length - 1) && !(i !== days.length - 1 && days.length - 1 - i < every / 2)
+      ? `<span class="xlabel" style="left:${((i + 0.5) / days.length) * 100}%">${esc(day(d.date))}</span>` : '').join('');
+
+    mount.innerHTML = `
+      <div class="chart" role="group" aria-label="Daily evaluations and follow-on analyses, stacked">
+        <div class="plot">${grid}<div class="cols">${cols}</div></div>
+        <div class="xaxis" aria-hidden="true">${xl}</div>
+        <div class="tip hidden" id="tip" role="tooltip"></div>
+      </div>`;
+
+    const chart = mount.querySelector('.chart');
+    const tip = $('tip');
+    const show = col => {
+      const d = days[Number(col.dataset.i)];
+      tip.innerHTML = `<div class="tip-date">${esc(day(d.date))}</div>
+        <div class="tip-row"><span class="swatch" style="background:var(--series-1)"></span>Evaluations<b>${fmt(d.evaluations)}</b></div>
+        <div class="tip-row"><span class="swatch" style="background:var(--series-2)"></span>Follow-on analyses<b>${fmt(d.follow_ons)}</b></div>`;
+      tip.classList.remove('hidden');
+      const c = col.getBoundingClientRect(), p = chart.getBoundingClientRect();
+      const half = tip.offsetWidth / 2;
+      const x = Math.min(Math.max(c.left - p.left + c.width / 2, half), p.width - half);
+      const top = ((d.evaluations + d.follow_ons) / max) * 180;
+      tip.style.left = x + 'px';
+      tip.style.top = (10 + 180 - top - 6) + 'px';   // sits just above the bar, even if that is above the plot
+    };
+    chart.querySelectorAll('.col').forEach(col => {
+      col.addEventListener('mouseenter', () => show(col));
+      col.addEventListener('focus', () => show(col));
+      col.addEventListener('mouseleave', () => tip.classList.add('hidden'));
+      col.addEventListener('blur', () => tip.classList.add('hidden'));
+    });
+  }
+
+  // ── boot ───────────────────────────────────────────────────────────────────
+  $('signOut').addEventListener('click', async () => {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    window.location.href = '/login';
+  });
+
+  (async () => {
+    me = (await api('/api/auth/me')).user;
+    $('who').textContent = `${me.name} · ${me.email}`;
+    loadUsers();
+  })();
+</script>
+</body>
+</html>

@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Sign in · GEO brand evaluator</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/theme.css" />
+</head>
+<body>
+<main class="page narrow" style="padding-top: var(--space-32);">
+  <header style="text-align:center;">
+    <h1 class="title"><span class="accent">GEO</span> brand evaluator</h1>
+    <p class="subtitle">Sign in to continue</p>
+  </header>
+
+  <section class="surface" style="padding: var(--space-32);" aria-label="Sign in">
+    <form id="loginForm" novalidate style="display:flex; flex-direction:column; gap: var(--space-20);">
+      <div id="error" class="alert-error hidden" role="alert"></div>
+
+      <div class="field-group">
+        <label class="field-label" for="email">Email</label>
+        <input id="email" name="email" type="email" class="field-input" autocomplete="username"
+               placeholder="you@company.com" required autofocus />
+      </div>
+
+      <div class="field-group">
+        <label class="field-label" for="password">Password</label>
+        <input id="password" name="password" type="password" class="field-input"
+               autocomplete="current-password" required />
+      </div>
+
+      <button type="submit" id="submitBtn" class="btn-primary">
+        <span id="btnText">Sign in</span>
+        <span id="btnSpinner" class="spinner hidden" aria-hidden="true"></span>
+      </button>
+    </form>
+  </section>
+
+  <p class="hint" style="text-align:center;">Need an account? Ask your administrator.</p>
+</main>
+
+<script>
+  const form = document.getElementById('loginForm');
+  const errorEl = document.getElementById('error');
+
+  function setBusy(busy) {
+    document.getElementById('submitBtn').disabled = busy;
+    document.getElementById('btnText').textContent = busy ? 'Signing in…' : 'Sign in';
+    document.getElementById('btnSpinner').classList.toggle('hidden', !busy);
+  }
+
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    errorEl.classList.add('hidden');
+    const email = document.getElementById('email').value.trim();
+    const password = document.getElementById('password').value;
+    if (!email || !password) {
+      errorEl.textContent = 'Enter your email and password.';
+      errorEl.classList.remove('hidden');
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || 'Sign-in failed. Try again.');
+      window.location.href = data.user.must_change_password ? '/account' : '/';
+    } catch (err) {
+      errorEl.textContent = err.message;
+      errorEl.classList.remove('hidden');
+      document.getElementById('password').value = '';
+      document.getElementById('password').focus();
+      setBusy(false);
+    }
+  });
+</script>
+</body>
+</html>

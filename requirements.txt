@@ -5,3 +5,7 @@ openai==3.16.2
 google-genai==2.24.0
 python-dotenv==1.2.2
 pydantic==2.13.2
+sqlalchemy==2.1.9
+argon2-cffi==25.1.0
+itsdangerous==2.2.0
+psycopg[binary]==3.3.9
