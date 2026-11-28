@@ -291,6 +291,36 @@
     }
     .example-pill:hover { background: #eef2ff; color: #4338ca; border-color: #a5b4fc; }
 
+    /* ── Charts (quadrant, spider) ──
+       Brand = categorical slot 1 blue, everything else = slate (the "emphasis" form). */
+    .viz { --viz-brand: #2a78d6; --viz-other: #64748b; --viz-grid: #e2e8f0; --viz-axis: #cbd5e1; margin-bottom: var(--space-20); }
+    .viz-head { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-12); flex-wrap: wrap; margin-bottom: var(--space-12); }
+    .viz-takeaway { font-size: var(--type-body-size); color: var(--token-text-primary); line-height: 1.5; max-width: 38rem; }
+    .viz-legend { display: flex; gap: var(--space-16); flex-wrap: wrap; font-size: var(--type-label-2-size); color: var(--token-text-secondary); }
+    .viz-legend span { display: inline-flex; align-items: center; gap: var(--space-6); }
+    .viz-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+    .viz-scroll { overflow-x: auto; }
+    .viz-box { position: relative; margin: 0 auto; }
+    .viz-box.wide { min-width: 480px; }
+    .viz-box.round { max-width: 520px; }
+    .viz-box svg { display: block; width: 100%; height: auto; overflow: visible; }
+    .viz-tick  { fill: var(--token-text-muted); font-size: 11px; font-family: var(--font-family); }
+    .viz-axis-title { fill: var(--token-text-secondary); font-size: 11.5px; font-weight: 500; font-family: var(--font-family); }
+    .viz-quad  { fill: var(--token-text-muted); font-size: 11.5px; font-weight: 600; font-family: var(--font-family); }
+    .viz-name  { fill: var(--token-text-secondary); font-size: 11.5px; font-family: var(--font-family); }
+    .viz-name.you { fill: var(--token-text-primary); font-weight: 700; }
+    .viz-hit { fill: rgba(0,0,0,0); cursor: default; }
+    .viz-hit:focus-visible { outline: 2px solid var(--token-border-focus); outline-offset: 2px; }
+    .viz-tip {
+      position: absolute; z-index: 5; pointer-events: none; padding: var(--space-8) var(--space-12);
+      background: #fff; border: 1px solid var(--token-border-strong); border-radius: var(--radius-md);
+      box-shadow: 0 4px 12px rgba(15,23,42,0.12); font-size: var(--type-label-2-size);
+      white-space: nowrap; transform: translate(-50%, -100%);
+    }
+    .viz-tip b { color: var(--token-text-primary); font-variant-numeric: tabular-nums; }
+    .viz-tip .t { font-weight: 600; margin-bottom: var(--space-4); color: var(--token-text-primary); }
+    .viz-tip .r { display: flex; justify-content: space-between; gap: var(--space-16); color: var(--token-text-secondary); }
+
     /* ── Signed-in user bar ── */
     .user-bar {
       display: flex; justify-content: flex-end; align-items: center; gap: var(--space-16);
@@ -904,6 +934,7 @@
     <!-- Competitive landscape -->
     <div class="surface" style="padding: var(--space-24);">
       <h2 class="section-label">Competitive landscape</h2>
+      <div id="quadrantMount"></div>
       <div style="overflow-x: auto;">
         <table class="comp-table" aria-label="Competitive landscape">
           <thead>
@@ -1113,6 +1144,8 @@
         <div style="padding: var(--space-20) var(--space-24);">
           <!-- Summary pill row -->
           <div id="oppSummary" class="flex-wrap-gap" style="margin-bottom: var(--space-20);"></div>
+          <!-- Spider chart: brand vs the leading rival on each dimension -->
+          <div id="radarMount"></div>
           <!-- Cards -->
           <div id="oppGrid" class="opp-grid"></div>
           <p style="font-size: var(--type-caption-size); color: var(--token-text-muted); margin-top: var(--space-16);">
@@ -1319,7 +1352,7 @@
       document.getElementById(id).classList.add('hidden'));
     ['simResults', 'watchlistResults', 'oppResults', 'simError', 'watchlistError', 'oppError'].forEach(id =>
       document.getElementById(id).classList.add('hidden'));
-    ['watchlistTable', 'oppGrid', 'oppSummary', 'simQuotes'].forEach(id =>
+    ['watchlistTable', 'oppGrid', 'oppSummary', 'simQuotes', 'radarMount'].forEach(id =>
       document.getElementById(id).innerHTML = '');
     [['simBtn', 'simBtnText', 'simBtnSpinner', 'Run simulation'],
      ['watchlistBtn', 'watchlistBtnText', 'watchlistBtnSpinner', 'Run watchlist'],
@@ -1384,6 +1417,219 @@
       document.getElementById('loading').classList.add('hidden');
       setSubmitBusy(false);
     }
+  }
+
+  // ── Charts ─────────────────────────────────────────────────────────────────
+  function placeTip(tip, box, svg, vbW, x, y) {
+    const scale = svg.getBoundingClientRect().width / vbW;
+    const half = tip.offsetWidth / 2;
+    tip.style.left = Math.min(Math.max(x * scale, half), box.clientWidth - half) + 'px';
+    if (y * scale - 12 < tip.offsetHeight + 4) {          // no room above: open below so the mark stays visible
+      tip.style.top = (y * scale + 26) + 'px';
+      tip.style.transform = 'translate(-50%, 0)';
+    } else {
+      tip.style.top = (y * scale - 12) + 'px';
+      tip.style.transform = '';
+    }
+  }
+  function wireTips(box, svg, vbW, tip, build) {
+    svg.querySelectorAll('.viz-hit').forEach(el => {
+      const show = () => {
+        tip.innerHTML = build(el.dataset);
+        tip.classList.remove('hidden');
+        placeTip(tip, box, svg, vbW, Number(el.dataset.x), Number(el.dataset.y));
+      };
+      const hide = () => tip.classList.add('hidden');
+      el.addEventListener('mouseenter', show); el.addEventListener('focus', show);
+      el.addEventListener('mouseleave', hide); el.addEventListener('blur', hide);
+    });
+  }
+
+  // Quadrant: how often a brand is mentioned (x) against how highly it ranks when it is (y).
+  function renderQuadrant(d) {
+    const mount = document.getElementById('quadrantMount');
+    const total = Math.max(1, (d.provider_results || []).reduce((n, p) => n + (p.responses || []).length, 0));
+    const rankScore = pos => pos == null ? 0 : (1 - (Math.min(Math.max(pos, 1), 10) - 1) / 9) * 100;
+    const quadrantOf = (x, y) => y >= 50 ? (x >= 50 ? 'Leaders' : 'Niche picks') : (x >= 50 ? 'Present, not preferred' : 'Hard to find');
+
+    const pts = [{ name: d.brand, you: true, x: (d.mention_rate || 0) * 100, y: rankScore(d.avg_position),
+                   pos: d.avg_position, score: d.visibility_score }];
+    (d.competitors || []).slice(0, 10).forEach(c => pts.push({ name: c.name, you: false, x: (c.mention_count / total) * 100,
+                   y: rankScore(c.avg_position), pos: c.avg_position, score: c.visibility_score }));
+
+    const W = 640, H = 380, L = 56, R = 624, T = 14, B = 330;
+    const px = v => L + (v / 100) * (R - L), py = v => B - (v / 100) * (B - T);
+
+    // Competitors with near-identical coordinates would hide each other; nudge, never hide.
+    const placed = [];
+    pts.forEach(pt => {
+      pt.cx = px(pt.x); pt.cy = py(pt.y);
+      let k = 0;
+      while (placed.some(o => Math.hypot(o.cx - pt.cx, o.cy - pt.cy) < 10) && k < 24) {
+        const a = k * 2.4, r = 6 + k * 1.5;
+        pt.cx = px(pt.x) + Math.cos(a) * r; pt.cy = py(pt.y) + Math.sin(a) * r; k++;
+      }
+      placed.push(pt);
+    });
+
+    // Direct labels: the brand plus the three strongest rivals. Each tries right, left, below,
+    // then above its dot and takes the first spot that doesn't cover a corner label, a dot or another label.
+    const obstacles = [
+      { x0: L + 18, x1: L + 100, y0: T + 6,  y1: T + 22 },   // Niche picks
+      { x0: R - 62, x1: R - 6,   y0: T + 6,  y1: T + 22 },   // Leaders
+      { x0: L + 18, x1: L + 92,  y0: B - 24, y1: B - 6 },    // Hard to find
+      { x0: R - 150, x1: R - 6,  y0: B - 24, y1: B - 6 },    // Present, not preferred
+    ];
+    const overlaps = (a, b) => a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+    const labelled = [pts[0], ...pts.slice(1).sort((a, b) => b.score - a.score).slice(0, 3)];
+    labelled.forEach(pt => {
+      const w = pt.name.length * 6.1 + 4, rad = pt.you ? 9 : 6;
+      const spots = [
+        { anchor: 'start',  x: pt.cx + rad + 5,  y: pt.cy + 4,        rect: { x0: pt.cx + rad + 4, x1: pt.cx + rad + 4 + w, y0: pt.cy - 8, y1: pt.cy + 8 } },
+        { anchor: 'end',    x: pt.cx - rad - 5,  y: pt.cy + 4,        rect: { x0: pt.cx - rad - 4 - w, x1: pt.cx - rad - 4, y0: pt.cy - 8, y1: pt.cy + 8 } },
+        { anchor: 'middle', x: pt.cx,            y: pt.cy + rad + 14, rect: { x0: pt.cx - w / 2, x1: pt.cx + w / 2, y0: pt.cy + rad + 3, y1: pt.cy + rad + 18 } },
+        { anchor: 'middle', x: pt.cx,            y: pt.cy - rad - 6,  rect: { x0: pt.cx - w / 2, x1: pt.cx + w / 2, y0: pt.cy - rad - 19, y1: pt.cy - rad - 3 } },
+        // For dots near the left/right edge: hang the label below or above, aligned to the dot's edge.
+        { anchor: 'end',    x: pt.cx + 8,        y: pt.cy + rad + 14, rect: { x0: pt.cx + 8 - w, x1: pt.cx + 8, y0: pt.cy + rad + 3, y1: pt.cy + rad + 18 } },
+        { anchor: 'end',    x: pt.cx + 8,        y: pt.cy - rad - 6,  rect: { x0: pt.cx + 8 - w, x1: pt.cx + 8, y0: pt.cy - rad - 19, y1: pt.cy - rad - 3 } },
+        { anchor: 'start',  x: pt.cx - 8,        y: pt.cy + rad + 14, rect: { x0: pt.cx - 8, x1: pt.cx - 8 + w, y0: pt.cy + rad + 3, y1: pt.cy + rad + 18 } },
+        { anchor: 'start',  x: pt.cx - 8,        y: pt.cy - rad - 6,  rect: { x0: pt.cx - 8, x1: pt.cx - 8 + w, y0: pt.cy - rad - 19, y1: pt.cy - rad - 3 } },
+      ];
+      const others = pts.filter(o => o !== pt).map(o => ({ x0: o.cx - 8, x1: o.cx + 8, y0: o.cy - 8, y1: o.cy + 8 }));
+      const free = spots.find(sp => sp.rect.x0 >= 2 && sp.rect.x1 <= W - 2 && sp.rect.y0 >= 0 && sp.rect.y1 <= H - 2 && ![...obstacles, ...others].some(o => overlaps(sp.rect, o)));
+      pt.label = free || (pt.you ? spots[0] : null);
+      if (pt.label) obstacles.push(pt.label.rect);
+    });
+
+    const xt = [0, 25, 50, 75, 100].map(v => `<text class="viz-tick" x="${px(v)}" y="${B + 18}" text-anchor="middle">${v}%</text>`).join('');
+    const yt = [[100, '#1'], [66.7, '#4'], [33.3, '#7'], [0, '#10']].map(([v, t]) =>
+      `<text class="viz-tick" x="${L - 8}" y="${py(v) + 4}" text-anchor="end">${t}</text>`).join('');
+    const grid = [25, 75].map(v => `<line x1="${px(v)}" x2="${px(v)}" y1="${T}" y2="${B}" stroke="var(--viz-grid)"/>`).join('') +
+                 [25, 75].map(v => `<line x1="${L}" x2="${R}" y1="${py(v)}" y2="${py(v)}" stroke="var(--viz-grid)"/>`).join('');
+    const dots = pts.slice().reverse().map(pt => `
+      <circle cx="${pt.cx}" cy="${pt.cy}" r="${pt.you ? 9 : 6}" fill="${pt.you ? 'var(--viz-brand)' : 'var(--viz-other)'}" stroke="#fff" stroke-width="2"/>`).join('');
+    const labels = pts.filter(pt => pt.label).map(pt =>
+      `<text class="viz-name ${pt.you ? 'you' : ''}" x="${pt.label.x.toFixed(1)}" y="${pt.label.y.toFixed(1)}" text-anchor="${pt.label.anchor}">${escHtml(pt.name)}</text>`).join('');
+    const hits = pts.map(pt => {
+      const where = quadrantOf(pt.x, pt.y);
+      const rank = pt.pos == null ? 'not ranked' : '#' + (Math.round(pt.pos * 10) / 10);
+      return `<circle class="viz-hit" tabindex="0" r="14" cx="${pt.cx}" cy="${pt.cy}" data-x="${pt.cx}" data-y="${pt.cy - (pt.you ? 9 : 6)}"
+        data-name="${escHtml(pt.name)}" data-mentioned="${Math.round(pt.x)}" data-rank="${escHtml(rank)}" data-score="${Math.round(pt.score)}" data-where="${escHtml(where)}"
+        role="img" aria-label="${escHtml(pt.name)}: mentioned in ${Math.round(pt.x)}% of answers, average rank ${escHtml(rank)}, ${escHtml(where)}"/>`;
+    }).join('');
+
+    const you = pts[0], where = quadrantOf(you.x, you.y);
+    const takeaway = you.x === 0
+      ? `${d.brand} wasn't mentioned in any AI answer, so it sits in "${where}".`
+      : `${d.brand} sits in "${where}": mentioned in ${Math.round(you.x)}% of answers and ranked #${Math.round(you.pos * 10) / 10} on average.`;
+
+    mount.innerHTML = `
+      <div class="viz">
+        <div class="viz-head">
+          <p class="viz-takeaway">${escHtml(takeaway)}</p>
+          <div class="viz-legend" aria-label="Legend">
+            <span><i class="viz-dot" style="background:var(--viz-brand)"></i>${escHtml(d.brand)}</span>
+            <span><i class="viz-dot" style="background:var(--viz-other)"></i>Competitors</span>
+          </div>
+        </div>
+        <div class="viz-scroll"><div class="viz-box wide">
+          <svg viewBox="0 0 ${W} ${H}" role="group" aria-label="Quadrant: how often each brand is mentioned against how highly it ranks">
+            <rect x="${px(50)}" y="${T}" width="${R - px(50)}" height="${py(50) - T}" fill="rgba(99,102,241,0.06)"/>
+            ${grid}
+            <line x1="${px(50)}" x2="${px(50)}" y1="${T}" y2="${B}" stroke="var(--viz-axis)"/>
+            <line x1="${L}" x2="${R}" y1="${py(50)}" y2="${py(50)}" stroke="var(--viz-axis)"/>
+            <rect x="${L}" y="${T}" width="${R - L}" height="${B - T}" fill="none" stroke="var(--viz-grid)"/>
+            <text class="viz-quad" x="${L + 18}" y="${T + 18}">Niche picks</text>
+            <text class="viz-quad" x="${R - 10}" y="${T + 18}" text-anchor="end">Leaders</text>
+            <text class="viz-quad" x="${L + 18}" y="${B - 10}">Hard to find</text>
+            <text class="viz-quad" x="${R - 10}" y="${B - 10}" text-anchor="end">Present, not preferred</text>
+            ${xt}${yt}
+            <text class="viz-axis-title" x="${(L + R) / 2}" y="${H - 8}" text-anchor="middle">How often it's mentioned (% of AI answers)</text>
+            <text class="viz-axis-title" transform="translate(14 ${(T + B) / 2}) rotate(-90)" text-anchor="middle">Average rank when mentioned</text>
+            ${dots}${labels}${hits}
+          </svg>
+          <div class="viz-tip hidden" role="tooltip"></div>
+        </div></div>
+      </div>`;
+
+    const box = mount.querySelector('.viz-box'), svg = box.querySelector('svg'), tip = box.querySelector('.viz-tip');
+    wireTips(box, svg, W, tip, ds => `<div class="t">${ds.name}</div>
+      <div class="r">Mentioned in <b>${ds.mentioned}%</b></div>
+      <div class="r">Average rank <b>${ds.rank}</b></div>
+      <div class="r">Visibility score <b>${ds.score}</b></div>
+      <div class="r">Quadrant <b>${ds.where}</b></div>`);
+  }
+
+  // Spider: the brand against the leading rival on each opportunity-map dimension (0-100, one shared scale).
+  function renderRadar(data) {
+    const mount = document.getElementById('radarMount');
+    const dims = data.dimensions || [];
+    if (dims.length < 3) { mount.innerHTML = ''; return; }
+
+    const W = 520, H = 390, cx = 260, cy = 196, Rr = 140, n = dims.length;
+    const ang = i => (i * 2 * Math.PI) / n - Math.PI / 2;
+    const pt = (i, v) => [cx + Math.cos(ang(i)) * (v / 100) * Rr, cy + Math.sin(ang(i)) * (v / 100) * Rr];
+    const poly = key => dims.map((d, i) => pt(i, d[key] || 0).map(c => c.toFixed(1)).join(',')).join(' ');
+    const wrap = text => {
+      const lines = []; let cur = '';
+      text.split(' ').forEach(w => { if ((cur + ' ' + w).trim().length > 16 && cur) { lines.push(cur); cur = w; } else cur = (cur + ' ' + w).trim(); });
+      lines.push(cur); return lines.slice(0, 2).concat(lines.slice(2).length ? [lines.slice(2).join(' ')] : []).slice(0, 3);
+    };
+
+    const rings = [25, 50, 75, 100].map(v => `<polygon points="${dims.map((_, i) => pt(i, v).map(c => c.toFixed(1)).join(',')).join(' ')}" fill="none" stroke="var(--viz-grid)"/>`).join('');
+    const spokes = dims.map((_, i) => { const [x, y] = pt(i, 100); return `<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="var(--viz-grid)"/>`; }).join('');
+    const ticks = [50, 100].map(v => `<text class="viz-tick" x="${cx + 5}" y="${cy - (v / 100) * Rr - 3}" style="paint-order:stroke;stroke:#fff;stroke-width:3px">${v}</text>`).join('');
+    const axisLabels = dims.map((d, i) => {
+      const [x, y] = pt(i, 100), c = Math.cos(ang(i)), sn = Math.sin(ang(i));
+      const lx = cx + c * (Rr + 16), ly = cy + sn * (Rr + 16);
+      const anchor = c > 0.3 ? 'start' : c < -0.3 ? 'end' : 'middle';
+      const lines = wrap(d.dimension);
+      const y0 = ly + (sn < -0.3 ? -(lines.length - 1) * 13 : sn > 0.3 ? 10 : 4 - (lines.length - 1) * 6.5);
+      return `<text class="viz-axis-title" x="${lx.toFixed(1)}" text-anchor="${anchor}">${lines.map((t, k) => `<tspan x="${lx.toFixed(1)}" y="${(y0 + k * 13).toFixed(1)}">${escHtml(t)}</tspan>`).join('')}</text>`;
+    }).join('');
+    const markers = (key, color, r) => dims.map((d, i) => { const [x, y] = pt(i, d[key] || 0);
+      return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${r}" fill="${color}" stroke="#fff" stroke-width="2"/>`; }).join('');
+    const hits = dims.map((d, i) => {
+      const [x, y] = pt(i, Math.max(d.visibility_score || 0, d.competitor_score || 0)), [x2, y2] = pt(i, 100);
+      const rival = d.competitor ? `${d.competitor} ${Math.round(d.competitor_score)}` : 'no rival mentioned';
+      return `<line class="viz-hit" tabindex="0" x1="${cx}" y1="${cy}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" stroke="rgba(0,0,0,0)" stroke-width="34" pointer-events="stroke"
+        data-x="${x.toFixed(1)}" data-y="${y.toFixed(1)}" data-dim="${escHtml(d.dimension)}" data-brand="${Math.round(d.visibility_score || 0)}"
+        data-rival="${escHtml(d.competitor || '')}" data-rivalscore="${d.competitor ? Math.round(d.competitor_score) : ''}" role="img"
+        aria-label="${escHtml(d.dimension)}: ${escHtml(data.brand)} ${Math.round(d.visibility_score || 0)}, ${escHtml(rival)}"/>`;
+    }).join('');
+
+    const withRival = dims.filter(d => d.competitor && d.competitor_score != null);
+    const ahead = withRival.filter(d => d.visibility_score - d.competitor_score > 5).length;
+    const worst = withRival.map(d => ({ d, gap: d.competitor_score - d.visibility_score })).sort((a, b) => b.gap - a.gap)[0];
+    const takeaway = !withRival.length ? 'No competitor appeared in these answers, so there is nothing to compare against yet.'
+      : `Ahead of the leading rival on ${ahead} of ${withRival.length} dimensions.` +
+        (worst && worst.gap > 5 ? ` Biggest gap: ${worst.d.dimension} (${Math.round(worst.gap)} points behind ${worst.d.competitor}).` : ' Level or ahead everywhere else.');
+
+    mount.innerHTML = `
+      <div class="viz">
+        <div class="viz-head">
+          <p class="viz-takeaway">${escHtml(takeaway)}</p>
+          <div class="viz-legend" aria-label="Legend">
+            <span><i class="viz-dot" style="background:var(--viz-brand)"></i>${escHtml(data.brand)}</span>
+            <span><i class="viz-dot" style="background:var(--viz-other)"></i>Leading rival on each dimension</span>
+          </div>
+        </div>
+        <div class="viz-box round">
+          <svg viewBox="0 0 ${W} ${H}" role="group" aria-label="Spider chart of ${escHtml(data.brand)} against the leading rival on each dimension. The cards below list the same scores.">
+            ${rings}${spokes}${ticks}
+            <polygon points="${poly('competitor_score')}" fill="var(--viz-other)" fill-opacity="0.10" stroke="var(--viz-other)" stroke-width="2" stroke-linejoin="round"/>
+            <polygon points="${poly('visibility_score')}" fill="var(--viz-brand)" fill-opacity="0.12" stroke="var(--viz-brand)" stroke-width="2" stroke-linejoin="round"/>
+            ${markers('competitor_score', 'var(--viz-other)', 4)}${markers('visibility_score', 'var(--viz-brand)', 5)}
+            ${axisLabels}${hits}
+          </svg>
+          <div class="viz-tip hidden" role="tooltip"></div>
+        </div>
+      </div>`;
+
+    const box = mount.querySelector('.viz-box'), svg = box.querySelector('svg'), tip = box.querySelector('.viz-tip');
+    wireTips(box, svg, W, tip, ds => `<div class="t">${ds.dim}</div>
+      <div class="r">${escHtml(data.brand)} <b>${ds.brand}</b></div>
+      <div class="r">${ds.rival ? ds.rival : 'Leading rival'} <b>${ds.rival ? ds.rivalscore : 'none mentioned'}</b></div>`);
   }
 
   // ── Render results ─────────────────────────────────────────────────────────
@@ -1476,6 +1722,8 @@
     (d.competitors || []).slice(0, 10).forEach(c => {
       tbody.appendChild(buildCompRow(c.name, c.mention_count, c.avg_position, c.visibility_score, false));
     });
+
+    renderQuadrant(d);
 
     // Recommendations
     const recList = document.getElementById('recList');
@@ -1968,6 +2216,8 @@
           ranked.slice(0, 3).map(([n, c]) => `${n} (${c})`).join(', ') + (ranked.length > 3 ? '…' : '');
       summary.appendChild(who);
     }
+
+    renderRadar(data);
 
     // Cards
     (data.dimensions || []).forEach(dim => {
