@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+.git
+.gitignore
+.claude
+.venv
+venv
+env
+__pycache__
+*.pyc
+*.log
+.DS_Store
+deploy.sh
