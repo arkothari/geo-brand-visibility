@@ -74,17 +74,33 @@ class LLMService:
         paragraphs_before = len(re.findall(r'\n\s*\n', text_lower[:idx]))
         return min(self._MAX_POSITION, paragraphs_before + 1)
 
+    @staticmethod
+    def _join_responses(responses: List[str], total_chars: int = 60_000) -> str:
+        """Concatenate every response for an analysis prompt, sharing the character budget
+        evenly so no provider is cut off entirely (truncating the joined text silently
+        dropped every response after the first couple)."""
+        if not responses:
+            return ""
+        per_response = max(1500, total_chars // len(responses))
+        return "\n\n---\n\n".join(
+            f"[Response {i}]\n{r[:per_response]}" for i, r in enumerate(responses, 1)
+        )
+
     async def extract_competitors(self, responses: List[str], brand: str) -> List[str]:
         """Ask Claude to identify competitor brands mentioned across the responses."""
-        combined = "\n---\n".join(responses)[:3000]
+        combined = self._join_responses(responses)
         prompt = (
-            f'Extract all brand, company, and product names from these AI responses. '
-            f'Exclude "{brand}". Return ONLY a JSON array of unique proper names.\n\n'
+            f'List the brands, companies, or products that these AI responses offer as options or '
+            f'alternatives to "{brand}" (competitors that sell the same kind of product or service). '
+            f'Exclude "{brand}" itself, and exclude non-competitors such as review sites, rating agencies, '
+            f'regulators, publishers, comparison sites, retailers, and generic terms. '
+            f'Order them by how prominently they are recommended. '
+            f'Return ONLY a JSON array of unique proper names.\n\n'
             f"Responses:\n{combined}"
         )
         response = await self.client.messages.create(
             model=self.fast_model,
-            max_tokens=400,
+            max_tokens=800,
             messages=[{"role": "user", "content": prompt}]
         )
         try:
@@ -101,7 +117,7 @@ class LLMService:
 
     async def analyze_sentiment(self, responses: List[str], brand: str) -> Dict:
         """Rate the AI's sentiment toward the brand across all responses."""
-        combined = "\n---\n".join(responses)[:2000]
+        combined = self._join_responses(responses)
         prompt = (
             f'Analyze the overall sentiment toward "{brand}" in these AI responses. '
             f'If "{brand}" is not mentioned, use score 0 and label "neutral".\n\n'
@@ -126,7 +142,7 @@ class LLMService:
 
     async def analyze_brand_positioning(self, responses: List[str], brand: str, query: str) -> Dict:
         """Analyze how the brand is framed — not just mentioned — across all responses."""
-        combined = "\n\n---\n\n".join(responses[:9])[:4000]
+        combined = self._join_responses(responses)
         prompt = f"""Analyze how "{brand}" is positioned in these AI-generated responses to the query: "{query}"
 
 RESPONSES:
