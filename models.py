@@ -117,6 +117,7 @@ class WatchlistResponse(BaseModel):
 class OpportunityRequest(BaseModel):
     query: str = Field(..., min_length=5)
     brand: str = Field(..., min_length=1)
+    competitor: Optional[str] = Field(default=None, max_length=60, description="Top competitor to score alongside the brand")
     locale: str = Field(default="Global (no region)")
     details: List[DetailAnswer] = Field(default_factory=list, max_length=6, description="User-supplied answers to clarifying questions")
 
@@ -128,10 +129,12 @@ class OpportunityDimension(BaseModel):
     mention_rate: float
     avg_position: Optional[float]
     signal: str  # "strength" | "opportunity" | "gap"
+    competitor_score: Optional[float] = None
 
 
 class OpportunityResponse(BaseModel):
     brand: str
+    competitor: Optional[str] = None
     original_query: str
     dimensions: List[OpportunityDimension]
 

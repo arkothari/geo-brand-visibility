@@ -236,7 +236,11 @@ class BrandEvaluator:
         brand: str,
         locale: str = "Global (no region)",
         details: Optional[List[Dict]] = None,
+        competitor: Optional[str] = None,
     ) -> Dict:
+        if competitor and competitor.lower() == brand.lower():
+            competitor = None
+
         # Step 1: Generate 6 angle queries
         dimensions = await self.llm.generate_opportunity_dimensions(query, brand)
         if not dimensions:
@@ -250,12 +254,17 @@ class BrandEvaluator:
                 self.llm.query_about_category(localized),
                 self.llm.query_about_category(localized),
             ))
-            mentions = [self.llm.extract_mentions(r, brand) for r in responses]
-            hits = [m for m in mentions if m["mentioned"]]
-            mention_rate = len(hits) / len(responses)
-            positions = [m["position"] for m in hits if m["position"] is not None]
-            avg_pos = sum(positions) / len(positions) if positions else None
-            score = self._score(mention_rate, avg_pos)
+            def score_for(name: str):
+                mentions = [self.llm.extract_mentions(r, name) for r in responses]
+                hits = [m for m in mentions if m["mentioned"]]
+                rate = len(hits) / len(responses)
+                positions = [m["position"] for m in hits if m["position"] is not None]
+                pos = sum(positions) / len(positions) if positions else None
+                return self._score(rate, pos), rate, pos
+
+            score, mention_rate, avg_pos = score_for(brand)
+            # Same responses, so the competitor comparison costs no extra model calls
+            competitor_score = round(score_for(competitor)[0], 1) if competitor else None
 
             if score >= 55:
                 signal = "strength"
@@ -271,13 +280,14 @@ class BrandEvaluator:
                 "mention_rate":   mention_rate,
                 "avg_position":   round(avg_pos, 1) if avg_pos is not None else None,
                 "signal":         signal,
+                "competitor_score": competitor_score,
             }
 
         results = list(await asyncio.gather(*[score_dimension(d) for d in dimensions]))
         signal_order = {"strength": 0, "opportunity": 1, "gap": 2}
         results.sort(key=lambda x: (signal_order.get(x["signal"], 3), -x["visibility_score"]))
 
-        return {"brand": brand, "original_query": query, "dimensions": results}
+        return {"brand": brand, "competitor": competitor, "original_query": query, "dimensions": results}
 
     async def watchlist(
         self,

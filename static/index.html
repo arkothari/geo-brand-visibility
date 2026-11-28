@@ -592,6 +592,14 @@
     .opp-metrics { display: flex; align-items: center; gap: var(--space-12); margin-top: var(--space-4); }
     .opp-score { font-size: 1.5rem; font-weight: 800; line-height: 1; }
     .opp-mr { font-size: var(--type-caption-size); color: var(--token-text-muted); }
+    .opp-compare { display: flex; flex-direction: column; gap: var(--space-6); }
+    .opp-cmp-row { display: grid; grid-template-columns: 96px 1fr 28px; align-items: center; gap: var(--space-8); }
+    .opp-cmp-label { font-size: var(--type-caption-size); color: var(--token-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .opp-cmp-val { font-size: var(--type-caption-size); font-weight: 700; color: var(--token-text-primary); text-align: right; }
+    .opp-cmp-verdict { font-size: var(--type-caption-size); font-weight: 600; margin-top: var(--space-2); }
+    .opp-cmp-verdict.ahead  { color: #15803d; }
+    .opp-cmp-verdict.behind { color: #b91c1c; }
+    .opp-cmp-verdict.level  { color: var(--token-text-muted); }
 
     /* ── Responsive ── */
     @media (max-width: 640px) {
@@ -1885,9 +1893,9 @@
 
   // ── Opportunity map ────────────────────────────────────────────────────────
   const SIGNAL_CONFIG = {
-    strength:    { label: 'Strength',    badgeClass: 'opp-signal-strength',    cardClass: 'signal-strength',    dot: '●' },
-    opportunity: { label: 'Opportunity', badgeClass: 'opp-signal-opportunity', cardClass: 'signal-opportunity', dot: '◐' },
-    gap:         { label: 'Gap',         badgeClass: 'opp-signal-gap',         cardClass: 'signal-gap',         dot: '○' },
+    strength:    { label: 'Strength',    plural: n => n === 1 ? 'strength' : 'strengths',           badgeClass: 'opp-signal-strength',    cardClass: 'signal-strength',    dot: '●' },
+    opportunity: { label: 'Opportunity', plural: n => n === 1 ? 'opportunity' : 'opportunities', badgeClass: 'opp-signal-opportunity', cardClass: 'signal-opportunity', dot: '◐' },
+    gap:         { label: 'Gap',         plural: n => n === 1 ? 'gap' : 'gaps',                   badgeClass: 'opp-signal-gap',         cardClass: 'signal-gap',         dot: '○' },
   };
 
   function renderOpportunityMap(data) {
@@ -1906,9 +1914,22 @@
       const span = document.createElement('span');
       span.className = `delta-badge ${signal === 'strength' ? 'delta-up' : signal === 'gap' ? 'delta-down' : 'delta-flat'}`;
       span.style.fontSize = 'var(--type-caption-size)';
-      span.textContent = `${cfg.dot} ${n} ${cfg.label.toLowerCase()}${n > 1 ? 's' : ''}`;
+      span.textContent = `${cfg.dot} ${n} ${cfg.plural(n)}`;
       summary.appendChild(span);
     });
+
+    // Head-to-head against the top competitor (scored on the same responses)
+    const rival = data.competitor;
+    const LEVEL_BAND = 5;   // scores within 5 points read as level
+    const compared = rival ? (data.dimensions || []).filter(d => d.competitor_score != null) : [];
+    if (compared.length) {
+      const ahead = compared.filter(d => d.visibility_score - d.competitor_score > LEVEL_BAND).length;
+      const chip = document.createElement('span');
+      chip.className = `delta-badge ${ahead * 2 >= compared.length ? 'delta-up' : 'delta-down'}`;
+      chip.style.fontSize = 'var(--type-caption-size)';
+      chip.textContent = `Ahead of ${rival} on ${ahead} of ${compared.length}`;
+      summary.appendChild(chip);
+    }
 
     // Cards
     (data.dimensions || []).forEach(dim => {
@@ -1917,11 +1938,37 @@
       const mr  = Math.round((dim.mention_rate || 0) * 100);
       const col = scoreColor(sc);
 
-      const card = document.createElement('div');
-      card.className = `opp-card ${cfg.cardClass}`;
-      card.innerHTML = `
-        <span class="opp-signal-badge ${cfg.badgeClass}">${escHtml(cfg.label)}</span>
-        <p class="opp-dimension">${escHtml(dim.dimension)}</p>
+      let metrics;
+      if (rival && dim.competitor_score != null) {
+        const cs   = Math.round(dim.competitor_score);
+        const diff = sc - cs;
+        const verdict = sc === 0 && cs === 0
+          ? { cls: 'level',  text: 'Neither brand appears' }
+          : Math.abs(diff) <= LEVEL_BAND
+          ? { cls: 'level',  text: `Level with ${rival}` }
+          : diff > 0
+            ? { cls: 'ahead',  text: `Ahead of ${rival} by ${diff}` }
+            : { cls: 'behind', text: `Behind ${rival} by ${-diff}` };
+        metrics = `
+        <div class="opp-metrics">
+          <span class="opp-score" style="color:${col}">${sc}</span>
+          <span class="opp-mr">Mentioned ${mr}%</span>
+        </div>
+        <div class="opp-compare" role="img" aria-label="${escHtml(data.brand)} ${sc}, ${escHtml(rival)} ${cs}. ${escHtml(verdict.text)}">
+          <div class="opp-cmp-row">
+            <span class="opp-cmp-label" title="${escHtml(data.brand)}">${escHtml(data.brand)}</span>
+            <div class="progress-track"><div class="progress-fill" style="width:${sc}%;background:${col};"></div></div>
+            <span class="opp-cmp-val">${sc}</span>
+          </div>
+          <div class="opp-cmp-row">
+            <span class="opp-cmp-label" title="${escHtml(rival)}">${escHtml(rival)}</span>
+            <div class="progress-track"><div class="progress-fill" style="width:${cs}%;background:#94a3b8;"></div></div>
+            <span class="opp-cmp-val">${cs}</span>
+          </div>
+          <p class="opp-cmp-verdict ${verdict.cls}">${escHtml(verdict.text)}</p>
+        </div>`;
+      } else {
+        metrics = `
         <div class="opp-metrics">
           <span class="opp-score" style="color:${col}">${sc}</span>
           <div style="flex:1;">
@@ -1930,7 +1977,15 @@
             </div>
             <span class="opp-mr">Mentioned ${mr}%</span>
           </div>
-        </div>
+        </div>`;
+      }
+
+      const card = document.createElement('div');
+      card.className = `opp-card ${cfg.cardClass}`;
+      card.innerHTML = `
+        <span class="opp-signal-badge ${cfg.badgeClass}">${escHtml(cfg.label)}</span>
+        <p class="opp-dimension">${escHtml(dim.dimension)}</p>
+        ${metrics}
         <p class="opp-angle">"${escHtml(dim.angle_query)}"</p>`;
       grid.appendChild(card);
     });
@@ -1958,6 +2013,7 @@
           brand:  _lastRequest.brand,
           locale: _lastRequest.locale,
           details: _lastRequest.details || [],
+          competitor: (_lastResult.competitors && _lastResult.competitors[0]) ? _lastResult.competitors[0].name : null,
         }),
       });
       if (!res.ok) {
