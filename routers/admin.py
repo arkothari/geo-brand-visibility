@@ -11,7 +11,7 @@ from auth import (
 from db import get_db
 from orm import User
 from routers.auth import public_user
-from usage import usage_report
+from usage import questions_report, usage_report
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -102,3 +102,9 @@ def reset_password(user_id: int, admin: User = Depends(admin_user), db: Session 
 @router.get("/usage")
 def usage(days: int = Query(30, ge=1, le=365), _: User = Depends(admin_user), db: Session = Depends(get_db)):
     return usage_report(db, days)
+
+
+@router.get("/questions")
+def questions(days: int = Query(30, ge=1, le=365), limit: int = Query(200, ge=1, le=1000),
+              _: User = Depends(admin_user), db: Session = Depends(get_db)):
+    return {"questions": questions_report(db, days, limit)}

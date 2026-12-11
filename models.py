@@ -159,4 +159,5 @@ class EvaluationResponse(BaseModel):
     sentiment_context: str
     brand_positioning: BrandPositioning
     provider_results: List[ProviderResult]
+    skipped_models: List[str] = Field(default_factory=list)   # models that didn't answer this time
     recommendations: List[Recommendation]

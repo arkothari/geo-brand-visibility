@@ -1,8 +1,11 @@
 import asyncio
+import logging
 import re
 from typing import Optional, Dict, List
 from services.llm_service import LLMService
 from services.providers.base import LLMProvider
+
+logger = logging.getLogger("geo")
 
 
 class BrandEvaluator:
@@ -23,17 +26,13 @@ class BrandEvaluator:
         localized_query = self._build_query(query, locale, details)
         pinned = [c for c in (competitors or []) if c.strip()]   # competitors the user asked to see
 
-        # Step 1: Query every provider concurrently (each runs num_samples queries in parallel)
-        async def query_provider(provider: LLMProvider):
-            responses = list(await asyncio.gather(
-                *[provider.query(localized_query) for _ in range(num_samples)]
-            ))
-            return provider, responses
-
+        # Step 1: Query every provider concurrently (each runs num_samples queries in parallel).
+        # A model that is down is skipped, so one outage doesn't lose the other models' answers.
         raw_results, alias_map = await asyncio.gather(
-            asyncio.gather(*[query_provider(p) for p in providers]),
+            self._ask_providers(providers, localized_query, num_samples),
             self.llm.resolve_aliases([brand, *pinned]),
         )
+        raw_results, skipped_models = raw_results
         brand_aliases = alias_map.get(brand.lower(), [])
 
         # Step 2: Per-provider metrics
@@ -43,7 +42,7 @@ class BrandEvaluator:
         for provider, responses in raw_results:
             mentions = [self.llm.extract_mentions(r, brand, brand_aliases) for r in responses]
             hits = [m for m in mentions if m["mentioned"]]
-            mention_rate = len(hits) / num_samples
+            mention_rate = len(hits) / len(responses)
             positions = [m["position"] for m in hits if m["position"] is not None]
             avg_pos = sum(positions) / len(positions) if positions else None
 
@@ -173,8 +172,28 @@ class BrandEvaluator:
             "sentiment_context": sentiment.get("context", ""),
             "brand_positioning": positioning,
             "provider_results": provider_results,
+            "skipped_models": skipped_models,
             "recommendations": recommendations,
         }
+
+    async def _ask_providers(self, providers: List[LLMProvider], query: str, num_samples: int):
+        """Ask every provider `num_samples` times. Failed answers are dropped; a model with no
+        answers at all is skipped and its label reported. Raises only if no model answered."""
+        async def one(provider: LLMProvider):
+            outcomes = await asyncio.gather(
+                *[provider.query(query) for _ in range(num_samples)], return_exceptions=True
+            )
+            good = [o for o in outcomes if not isinstance(o, BaseException)]
+            errors = [o for o in outcomes if isinstance(o, BaseException)]
+            if errors:
+                logger.warning("%s: %d of %d answers failed: %s", provider.name, len(errors), num_samples, errors[0])
+            return provider, good, (errors[0] if errors and not good else None)
+
+        outcomes = await asyncio.gather(*[one(p) for p in providers])
+        answered = [(p, good) for p, good, _ in outcomes if good]
+        if not answered:
+            raise next(err for _, _, err in outcomes if err)
+        return answered, [p.label for p, good, _ in outcomes if not good]
 
     async def simulate(
         self,

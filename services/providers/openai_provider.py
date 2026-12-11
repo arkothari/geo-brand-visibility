@@ -1,4 +1,5 @@
 from openai import AsyncOpenAI
+import metering
 from services.providers.base import LLMProvider
 
 _PROMPT_SUFFIX = (
@@ -26,4 +27,6 @@ class OpenAIProvider(LLMProvider):
             max_tokens=800,
             messages=[{"role": "user", "content": question + _PROMPT_SUFFIX}],
         )
+        u = response.usage
+        metering.record("gpt-4o-mini", u.prompt_tokens if u else 0, u.completion_tokens if u else 0)
         return response.choices[0].message.content

@@ -53,8 +53,8 @@
     }
     .creds-row { display: flex; align-items: center; gap: var(--space-8); flex-wrap: wrap; }
 
-    .kpis { display: grid; grid-template-columns: repeat(5, 1fr); gap: var(--space-12); }
-    .kpi { padding: var(--space-16) var(--space-20); }
+    .kpis { display: grid; grid-template-columns: repeat(6, 1fr); gap: var(--space-12); }
+    .kpi { padding: var(--space-16) var(--space-16); }
     .kpi-label { font-size: var(--type-caption-size); font-weight: 600; letter-spacing: 0.04em; color: var(--token-text-muted); margin-bottom: var(--space-6); }
     .kpi-value { font-size: 1.75rem; font-weight: 700; line-height: 1.1; font-variant-numeric: proportional-nums; }
 
@@ -110,7 +110,6 @@
     <div class="topbar-links">
       <span id="who"></span>
       <a href="/">Back to the app</a>
-      <a href="/account">Account</a>
       <button type="button" id="signOut" class="linklike">Sign out</button>
     </div>
   </div>
@@ -182,7 +181,7 @@
         </select>
       </div>
       <p class="hint" style="max-width: 36rem;">
-        AI calls are an estimate from each request's size, not billing data. Days are in UTC.
+        AI calls and costs are estimates (token counts times list prices), not billing data. Days are in UTC.
       </p>
     </div>
 
@@ -220,10 +219,26 @@
           <thead>
             <tr>
               <th>User</th><th class="num">Evaluations</th><th class="num">Follow-ons</th>
-              <th class="num">Est. AI calls</th><th class="num">Errors</th><th class="num">Sign-ins</th><th>Last active</th>
+              <th class="num">Est. AI calls</th><th class="num">Est. cost</th><th class="num">Errors</th><th class="num">Sign-ins</th><th>Last active</th>
             </tr>
           </thead>
           <tbody id="userUsage"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="surface">
+      <div class="panel-pad" style="padding-bottom: var(--space-8);">
+        <h2 class="section-label" style="margin-bottom: var(--space-8);">Questions asked</h2>
+        <p class="hint">Everything users typed, newest first (latest 200 in the period). Cost is the estimate for that request.</p>
+      </div>
+      <div id="questionsError" class="alert-error hidden" role="alert" style="margin: 0 var(--space-24) var(--space-12);"></div>
+      <div class="table-scroll">
+        <table>
+          <thead>
+            <tr><th>When</th><th>User</th><th>Type</th><th>Question and brand</th><th>Other inputs</th><th class="num">Est. cost</th></tr>
+          </thead>
+          <tbody id="questionsBody"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
         </table>
       </div>
     </div>
@@ -299,7 +314,7 @@
           <td>${esc(when(u.last_login_at))}</td>
           <td class="num"><div class="actions">
             <button class="btn-small" data-action="role" data-id="${u.id}" data-role="${u.role === 'admin' ? 'user' : 'admin'}" ${off}>${u.role === 'admin' ? 'Make user' : 'Make admin'}</button>
-            <button class="btn-small" data-action="reset" data-id="${u.id}" ${self ? 'disabled title="Change your own password from Account"' : ''}>Reset password</button>
+            <button class="btn-small" data-action="reset" data-id="${u.id}" ${self ? 'disabled title="You cannot reset your own password here"' : ''}>Reset password</button>
             <button class="btn-small ${u.is_active ? 'danger' : ''}" data-action="active" data-id="${u.id}" data-active="${u.is_active ? 'false' : 'true'}" ${off}>${u.is_active ? 'Deactivate' : 'Reactivate'}</button>
           </div></td>
         </tr>`;
@@ -365,6 +380,33 @@
     try {
       renderUsage(await api(`/api/admin/usage?days=${$('period').value}`));
     } catch (e) { showError('usageError', e.message); }
+    clearError('questionsError');
+    try {
+      renderQuestions((await api(`/api/admin/questions?days=${$('period').value}`)).questions);
+    } catch (e) { showError('questionsError', e.message); }
+  }
+
+  const money = n => n == null ? '—' : '$' + Number(n).toFixed(2);
+  const TYPE_LABELS = { clarify: 'Clarify', evaluate: 'Evaluation', simulate: 'Simulation', watchlist: 'Watchlist', opportunity: 'Opportunity map' };
+
+  function renderQuestions(rows) {
+    $('questionsBody').innerHTML = rows.map(q => {
+      const other = [];
+      if (q.locale && !q.locale.startsWith('Global')) other.push(`Region: ${esc(q.locale)}`);
+      if (q.competitors.length) other.push(`Competitors: ${esc(q.competitors.join(', '))}`);
+      if (q.providers.length) other.push(`Models: ${esc(q.providers.join(', '))}`);
+      if (q.num_samples) other.push(`Samples: ${fmt(q.num_samples)}`);
+      if (q.change_description) other.push(`Change: ${esc(q.change_description)}`);
+      q.details.forEach(d => other.push(`${esc(d.question)} ${esc(d.answer)}`));
+      return `<tr>
+        <td>${esc(when(q.created_at))}</td>
+        <td>${esc(q.user_email)}</td>
+        <td>${esc(TYPE_LABELS[q.request_type] || q.request_type)}${q.status === 'error' ? ' <span class="badge badge-warn">failed</span>' : ''}</td>
+        <td><div class="who-name">${esc(q.query)}</div>${q.brand ? `<div class="who-email">Brand: ${esc(q.brand)}</div>` : ''}</td>
+        <td><div class="who-email">${other.join('<br>') || '—'}</div></td>
+        <td class="num">${money(q.est_cost_usd)}</td>
+      </tr>`;
+    }).join('') || '<tr><td colspan="6" class="empty">No questions in this period.</td></tr>';
   }
   $('period').addEventListener('change', loadUsage);
 
@@ -372,8 +414,8 @@
     const t = r.totals;
     $('kpis').innerHTML = [
       ['Evaluations', t.evaluations], ['Follow-on analyses', t.follow_ons], ['Active users', t.active_users],
-      ['Est. AI calls', t.est_model_calls], ['Errors', t.errors],
-    ].map(([label, v]) => `<div class="surface kpi"><p class="kpi-label">${esc(label)}</p><p class="kpi-value">${fmt(v)}</p></div>`).join('');
+      ['Est. AI calls', t.est_model_calls], ['Est. cost', money(t.est_cost_usd)], ['Errors', t.errors],
+    ].map(([label, v]) => `<div class="surface kpi"><p class="kpi-label">${esc(label)}</p><p class="kpi-value">${typeof v === 'string' ? esc(v) : fmt(v)}</p></div>`).join('');
 
     $('chartTitle').textContent = `Activity by day, last ${r.days} days`;
     renderChart(r.by_day);
@@ -389,9 +431,9 @@
       <tr class="${u.is_active ? '' : 'dim'}">
         <td><div class="who-name">${esc(u.name)}</div><div class="who-email">${esc(u.email)}${u.is_active ? '' : ' · deactivated'}</div></td>
         <td class="num">${fmt(u.evaluations)}</td><td class="num">${fmt(u.follow_ons)}</td>
-        <td class="num">${fmt(u.est_model_calls)}</td><td class="num">${fmt(u.errors)}</td><td class="num">${fmt(u.logins)}</td>
+        <td class="num">${fmt(u.est_model_calls)}</td><td class="num">${money(u.est_cost_usd)}</td><td class="num">${fmt(u.errors)}</td><td class="num">${fmt(u.logins)}</td>
         <td>${esc(when(u.last_active))}</td>
-      </tr>`).join('') || '<tr><td colspan="7" class="empty">No users.</td></tr>';
+      </tr>`).join('') || '<tr><td colspan="8" class="empty">No users.</td></tr>';
   }
 
   // Smallest "round" axis maximum at or above v that is an even whole number,

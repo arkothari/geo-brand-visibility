@@ -160,8 +160,12 @@ def login_page(request: Request, db: Session = Depends(get_db)):
 
 @app.get("/account", include_in_schema=False)
 def account_page(request: Request, db: Session = Depends(get_db)):
-    if user_from_session(request, db) is None:
+    user = user_from_session(request, db)
+    if user is None:
         return RedirectResponse("/login", status_code=303)
+    # Reached only for the mandatory first-sign-in change; afterwards an admin resets passwords.
+    if not user.must_change_password:
+        return RedirectResponse("/", status_code=303)
     return FileResponse("pages/account.html", headers=NO_STORE)
 
 
@@ -206,8 +210,9 @@ def _select_providers(names):
 async def clarify_query(request: ClarifyRequest, user: User = Depends(active_user)):
     if not anthropic_key:
         raise HTTPException(status_code=503, detail=NOT_AVAILABLE)
+    query_id = await usage.save_query(user, "clarify", request)
     try:
-        async with usage.track(user, "clarify", usage.estimate_calls("clarify"),
+        async with usage.track(user, "clarify", usage.estimate_calls("clarify"), query_id=query_id,
                                query=usage.clip(request.query), locale=request.locale):
             questions = await llm_service.generate_clarifying_questions(request.query, request.locale)
         return {"questions": questions}
@@ -222,9 +227,10 @@ async def evaluate_brand(request: EvaluationRequest, user: User = Depends(active
 
     selected = _select_providers(request.providers)
 
+    query_id = await usage.save_query(user, "evaluate", request, competitors=request.competitors)
     try:
         async with usage.track(
-            user, "evaluate", usage.estimate_calls("evaluate", len(selected), request.num_samples),
+            user, "evaluate", usage.estimate_calls("evaluate", len(selected), request.num_samples), query_id=query_id,
             brand=request.brand, query=usage.clip(request.query), locale=request.locale,
             providers=[p.name for p in selected], samples=request.num_samples,
             clarifying_answers=len(request.details), competitors=_clean_names(request.competitors),
@@ -250,9 +256,10 @@ async def simulate_impact(request: SimulationRequest, user: User = Depends(activ
 
     selected = _select_providers(request.providers)
 
+    query_id = await usage.save_query(user, "simulate", request)
     try:
         async with usage.track(
-            user, "simulate", usage.estimate_calls("simulate", len(selected), request.num_samples),
+            user, "simulate", usage.estimate_calls("simulate", len(selected), request.num_samples), query_id=query_id,
             brand=request.brand, query=usage.clip(request.query), locale=request.locale,
             providers=[p.name for p in selected], samples=request.num_samples,
             change=usage.clip(request.change_description),
@@ -284,9 +291,10 @@ async def competitor_watchlist(request: WatchlistRequest, user: User = Depends(a
     if len(clean) > 5:
         raise HTTPException(status_code=400, detail="Maximum 5 competitors allowed.")
 
+    query_id = await usage.save_query(user, "watchlist", request, competitors=request.competitors)
     try:
         async with usage.track(
-            user, "watchlist", usage.estimate_calls("watchlist", len(selected), request.num_samples, len(clean)),
+            user, "watchlist", usage.estimate_calls("watchlist", len(selected), request.num_samples, len(clean)), query_id=query_id,
             brand=request.brand, query=usage.clip(request.query), locale=request.locale,
             providers=[p.name for p in selected], samples=request.num_samples, competitors=clean,
         ):
@@ -308,9 +316,10 @@ async def competitor_watchlist(request: WatchlistRequest, user: User = Depends(a
 async def opportunity_map(request: OpportunityRequest, user: User = Depends(active_user)):
     if not anthropic_key:
         raise HTTPException(status_code=503, detail=NOT_AVAILABLE)
+    query_id = await usage.save_query(user, "opportunity", request, competitors=request.known_competitors)
     try:
         async with usage.track(
-            user, "opportunity", usage.estimate_calls("opportunity"),
+            user, "opportunity", usage.estimate_calls("opportunity"), query_id=query_id,
             brand=request.brand, query=usage.clip(request.query), locale=request.locale,
         ):
             result = await evaluator.opportunity_map(

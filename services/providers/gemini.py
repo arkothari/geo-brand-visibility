@@ -1,4 +1,5 @@
 from google import genai
+import metering
 from services.providers.base import LLMProvider
 
 _PROMPT_SUFFIX = (
@@ -25,4 +26,6 @@ class GeminiProvider(LLMProvider):
             model="gemini-3.6-flash",
             contents=question + _PROMPT_SUFFIX,
         )
+        u = response.usage_metadata
+        metering.record("gemini-3.6-flash", getattr(u, "prompt_token_count", 0), getattr(u, "candidates_token_count", 0))
         return response.text

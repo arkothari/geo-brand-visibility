@@ -3,6 +3,7 @@ import sys
 import json
 from typing import List, Dict, Optional
 import anthropic
+import metering
 
 
 class LLMService:
@@ -12,9 +13,14 @@ class LLMService:
         self.smart_model = "claude-sonnet-5"
         self._alias_cache: Dict[str, List[str]] = {}
 
+    async def _create(self, **kwargs):
+        response = await self.client.messages.create(**kwargs)
+        metering.record(kwargs.get("model", ""), response.usage.input_tokens, response.usage.output_tokens)
+        return response
+
     async def query_about_category(self, question: str) -> str:
         """Send a category question to Claude and get a ranked response."""
-        response = await self.client.messages.create(
+        response = await self._create(
             model=self.fast_model,
             max_tokens=800,
             messages=[{
@@ -131,7 +137,7 @@ class LLMService:
             f'Return ONLY a JSON array of unique proper names.\n\n'
             f"Responses:\n{combined}"
         )
-        response = await self.client.messages.create(
+        response = await self._create(
             model=self.fast_model,
             max_tokens=800,
             messages=[{"role": "user", "content": prompt}]
@@ -168,7 +174,7 @@ class LLMService:
                 "Return ONLY a JSON object that maps each brand, exactly as given, to an array of strings."
             )
             try:
-                response = await self.client.messages.create(
+                response = await self._create(
                     model=self.fast_model, max_tokens=1800,
                     messages=[{"role": "user", "content": prompt}],
                 )
@@ -206,7 +212,7 @@ class LLMService:
             f'Return ONLY valid JSON: {{"score": 0.7, "label": "positive", "context": "one sentence"}}\n\n'
             f"Responses:\n{combined}"
         )
-        response = await self.client.messages.create(
+        response = await self._create(
             model=self.fast_model,
             max_tokens=200,
             messages=[{"role": "user", "content": prompt}]
@@ -247,7 +253,7 @@ Framing definitions:
 
 Only use verbatim text for representative_quotes — copy the sentences exactly as they appear.
 Return only the JSON object, no other text."""
-        response = await self.client.messages.create(
+        response = await self._create(
             model=self.fast_model,
             max_tokens=700,
             messages=[{"role": "user", "content": prompt}]
@@ -306,7 +312,7 @@ Return ONLY a JSON array of exactly 6 objects:
 ]
 
 Rules: each query must feel natural; no two queries should overlap significantly; dimension label must be short (2-4 words)."""
-        response = await self.client.messages.create(
+        response = await self._create(
             model=self.fast_model,
             max_tokens=500,
             messages=[{"role": "user", "content": prompt}]
@@ -346,7 +352,7 @@ Return ONLY a JSON array of objects:
 [
   {{"question": "the question", "placeholder": "e.g. a short example answer"}}
 ]"""
-        response = await self.client.messages.create(
+        response = await self._create(
             model=self.fast_model,
             max_tokens=500,
             messages=[{"role": "user", "content": prompt}]
@@ -424,7 +430,7 @@ Return ONLY a valid JSON array of exactly 5 objects:
     "priority": "high | medium | low"
   }}
 ]"""
-        response = await self.client.messages.create(
+        response = await self._create(
             model=self.smart_model,
             max_tokens=2000,
             thinking={"type": "disabled"},  # thinking tokens would eat the budget before any JSON is written

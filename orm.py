@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from db import Base, utcnow
@@ -41,5 +41,29 @@ class UsageEvent(Base):
     duration_ms: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     est_model_calls: Mapped[int] = mapped_column(Integer, default=0)
     detail: Mapped[Optional[str]] = mapped_column(Text, nullable=True)  # JSON: brand, query, providers, samples...
+    cost_usd: Mapped[Optional[float]] = mapped_column(Float, nullable=True)  # estimated, see metering.py
+    tokens_in: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    tokens_out: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
     __table_args__ = (Index("ix_usage_type_created", "event_type", "created_at"),)
+
+
+class UserQuery(Base):
+    """Everything an end user typed into a request, stored in full and as submitted."""
+    __tablename__ = "user_queries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    user_email: Mapped[str] = mapped_column(String(254), index=True)
+    request_type: Mapped[str] = mapped_column(String(32))  # clarify | evaluate | simulate | watchlist | opportunity
+    query: Mapped[str] = mapped_column(Text)                # the category question
+    brand: Mapped[Optional[str]] = mapped_column(String(200), nullable=True, index=True)
+    locale: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    num_samples: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    providers: Mapped[Optional[str]] = mapped_column(Text, nullable=True)            # JSON list
+    competitors: Mapped[Optional[str]] = mapped_column(Text, nullable=True)          # JSON list
+    details: Mapped[Optional[str]] = mapped_column(Text, nullable=True)              # JSON: clarifying question/answer pairs
+    change_description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)   # simulate only
+    status: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)         # ok | error, set when the request finishes
+    cost_usd: Mapped[Optional[float]] = mapped_column(Float, nullable=True)          # estimated, see metering.py

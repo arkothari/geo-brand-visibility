@@ -1,4 +1,5 @@
 import anthropic
+import metering
 from services.providers.base import LLMProvider
 
 _PROMPT_SUFFIX = (
@@ -26,4 +27,5 @@ class ClaudeProvider(LLMProvider):
             max_tokens=800,
             messages=[{"role": "user", "content": question + _PROMPT_SUFFIX}],
         )
+        metering.record("claude-haiku-4-5-20251001", response.usage.input_tokens, response.usage.output_tokens)
         return response.content[0].text

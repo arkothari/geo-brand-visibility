@@ -659,7 +659,6 @@
   <nav class="user-bar" aria-label="Account">
     <span id="userName"></span>
     <a id="adminLink" href="/admin" class="hidden">Admin</a>
-    <a href="/account">Account</a>
     <button type="button" id="signOutBtn">Sign out</button>
   </nav>
 
@@ -861,6 +860,7 @@
   <div id="results" class="hidden fade-up" aria-live="polite">
 
     <!-- Details used for this evaluation -->
+    <div id="skippedNote" class="alert-info hidden" role="status" style="margin-bottom: var(--space-12);"></div>
     <div id="detailsUsed" class="details-used hidden"></div>
     <p id="aliasNote" class="alias-note hidden" style="margin-bottom: var(--space-12);"></p>
 
@@ -1507,7 +1507,8 @@
       if (competitors.length && !wlInput.value.trim()) wlInput.value = competitors.join(', ');
       // Store baseline so the impact simulator can reference it
       _lastResult  = data;
-      _lastRequest = { query, brand, providers: [...activeProviders], locale, numSamples, details };
+      // Only the models that actually answered, so the simulator compares like with like.
+      _lastRequest = { query, brand, providers: data.provider_results.map(p => p.provider_name), locale, numSamples, details };
       document.getElementById('simulationSection').classList.remove('hidden');
       document.getElementById('watchlistSection').classList.remove('hidden');
       document.getElementById('opportunitySection').classList.remove('hidden');
@@ -1739,6 +1740,13 @@
 
   // ── Render results ─────────────────────────────────────────────────────────
   function renderResults(d) {
+    const sk = document.getElementById('skippedNote');
+    const skipped = d.skipped_models || [];
+    sk.textContent = skipped.length
+      ? `${skipped.join(' and ')} didn't respond this time, so these results leave ${skipped.length > 1 ? 'them' : 'it'} out. Run the evaluation again to include ${skipped.length > 1 ? 'them' : 'it'}.`
+      : '';
+    sk.classList.toggle('hidden', !skipped.length);
+
     const an = document.getElementById('aliasNote');
     const aliases = d.brand_aliases || [];
     an.textContent = aliases.length ? `Mentions of ${d.brand} were also counted under: ${aliases.join(', ')}` : '';
